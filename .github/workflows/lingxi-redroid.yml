@@ -135,7 +135,8 @@ jobs:
           sleep 2
           adb -s 127.0.0.1:5555 shell "getprop | grep -E 'ro.product|ro.build.fingerprint|ro.kernel.qemu|ro.hardware'" > analysis-run/props-before.txt 2>&1 || true
           adb -s 127.0.0.1:5555 shell "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; for f in /system/build.prop /system/system/build.prop /vendor/build.prop /product/build.prop /system/etc/prop.default; do [ -f \$f ] && echo \"patching \$f\"; done"
-          adb -s 127.0.0.1:5555 shell "for f in /system/build.prop /system/system/build.prop /vendor/build.prop /product/build.prop /system/etc/prop.default; do [ -f \$f ] && sed -i -E \
+          adb -s 127.0.0.1:5555 shell "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; mount -o remount,rw /vendor 2>/dev/null; mount -o remount,rw /product 2>/dev/null; true"
+          adb -s 127.0.0.1:5555 shell "for f in /system/build.prop /system/system/build.prop /vendor/build.prop /product/build.prop /system/etc/prop.default; do [ -f \$f ] && (sed -i -E \
             -e 's#^ro.product.brand=.*#ro.product.brand=Xiaomi#' \
             -e 's#^ro.product.manufacturer=.*#ro.product.manufacturer=Xiaomi#' \
             -e 's#^ro.product.model=.*#ro.product.model=2201123G#' \
@@ -145,7 +146,7 @@ jobs:
             -e 's#^ro.build.fingerprint=.*#ro.build.fingerprint=Xiaomi/plato/plato:13/SKQ1.211006.001/V14.0.4.0.TLKCNXM:user/release-keys#' \
             -e 's#^ro.hardware=.*#ro.hardware=qcom#' \
             -e 's#^ro.kernel.qemu=.*#ro.kernel.qemu=0#' \
-            \$f; done"
+            \$f || echo \"patch skip: \$f\"); done; true" || true
           adb -s 127.0.0.1:5555 shell "grep -E 'ro.product.brand|ro.product.model|ro.build.fingerprint' /system/build.prop | head -5" || true
           # 重启容器让 props 生效
           docker restart lingxi
