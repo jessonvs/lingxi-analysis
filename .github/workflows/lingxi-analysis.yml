@@ -158,10 +158,21 @@ jobs:
           FRIDA_VERSION: ${{ inputs.frida_version }}
         run: |
           adb shell settings put global http_proxy 10.0.2.2:8080
-          nohup frida -U -f com.greenpoint.android.mc10086.activity -l scripts/ssl_bypass.js > analysis-run/frida-console.log 2>&1 &
-          echo $! > frida.pid
-          sleep 12
+          # frida 改为后台 attach 循环：spawn 模式失败会把 App 卡死在 "Waiting For Debugger"
+          # 弹窗上（run15 教训）。attach 不走 zygote 调试等待，失败也不阻塞 UI 自动化。
           set +e
+          rm -f analysis-run/frida-console.log
+          (
+            for i in $(seq 1 40); do
+              if [ -n "$(adb shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ] \
+                 && ! grep -q "ssl-bypass] loaded" analysis-run/frida-console.log 2>/dev/null; then
+                echo "--- attach attempt $i ---" >> analysis-run/frida-console.log
+                frida -U -q -n com.greenpoint.android.mc10086.activity -l scripts/ssl_bypass.js >> analysis-run/frida-console.log 2>&1
+              fi
+              sleep 3
+            done
+          ) &
+          echo $! > frida.pid
           python scripts/auto_lingxi.py \
             --text "${{ inputs.message }}" \
             --out analysis-run \
@@ -170,7 +181,7 @@ jobs:
           adb shell settings put global http_proxy :0
           adb logcat -d > analysis-run/logcat.txt || true
           adb exec-out screencap -p > analysis-run/final.png || true
-          if [ -f frida.pid ]; then kill $(cat frida.pid) || true; fi
+          if [ -f frida.pid ]; then kill $(cat frida.pid) 2>/dev/null || true; pkill -f "frida -U" 2>/dev/null || true; fi
           exit $ui_status
 
       - name: Stop capture proxy
