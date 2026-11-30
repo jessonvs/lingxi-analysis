@@ -164,6 +164,8 @@ jobs:
             sleep 5
           done
           if [ "$BOOT_OK" != "1" ]; then
+            # 关键证据：boot 失败的容器日志尾部（下次迭代定位 spoof 后 boot 失败原因）
+            docker logs --tail 1500 lingxi > analysis-run/docker-boot-fail.log 2>&1 || true
             echo "WARN: spoofed container failed to boot — wiping /data volume and rebuilding clean"
             docker rm -f lingxi || true
             rm -rf ~/redroid-data || true
