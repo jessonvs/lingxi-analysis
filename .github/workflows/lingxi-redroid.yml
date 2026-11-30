@@ -118,8 +118,11 @@ jobs:
         if: always()
         run: |
           # 找隐私协议持久化位置（shared_prefs 为空，可能在 files/ 或 databases/）
-          adb -s 127.0.0.1:5555 shell "ls -la /data/data/com.greenpoint.android.mc10086.activity/ 2>/dev/null; find /data/data/com.greenpoint.android.mc10086.activity/ -maxdepth 2 -type f 2>/dev/null | head -40" > analysis-run/appdata.txt 2>&1 || true
-          wc -c analysis-run/appdata.txt || true
+          adb -s 127.0.0.1:5555 root || true
+          sleep 2
+          adb -s 127.0.0.1:5555 shell "id; ls -la /data/data/com.greenpoint.android.mc10086.activity/ 2>&1; find /data/data/com.greenpoint.android.mc10086.activity/ -maxdepth 2 -type f 2>&1 | head -50" > analysis-run/appdata.txt 2>&1 || true
+          adb -s 127.0.0.1:5555 shell "for f in /data/data/com.greenpoint.android.mc10086.activity/shared_prefs/*.xml /data/data/com.greenpoint.android.mc10086.activity/files/*; do echo \"===== \$f\"; head -c 2000 \"\$f\" 2>/dev/null; echo; done" > analysis-run/appdata-files.txt 2>&1 || true
+          wc -c analysis-run/appdata.txt analysis-run/appdata-files.txt || true
 
       - name: Download APK
         run: |
@@ -198,13 +201,15 @@ jobs:
           set +e
           rm -f analysis-run/frida-console.log
           (
-            for i in $(seq 1 40); do
-              if [ -n "$(adb -s 127.0.0.1:5555 shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ] \
-                 && ! grep -q "ssl-bypass] loaded" analysis-run/frida-console.log 2>/dev/null; then
-                echo "--- attach attempt $i ---" >> analysis-run/frida-console.log
-                frida -D 127.0.0.1:5555 -q -n com.greenpoint.android.mc10086.activity -l scripts/ssl_bypass.js >> analysis-run/frida-console.log 2>&1
+            for i in $(seq 1 120); do
+              if ! grep -q "ssl-bypass] loaded" analysis-run/frida-console.log 2>/dev/null; then
+                APP_PID="$(adb -s 127.0.0.1:5555 shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')"
+                if [ -n "$APP_PID" ]; then
+                  echo "--- attach attempt $i pid=$APP_PID ---" >> analysis-run/frida-console.log
+                  frida -D 127.0.0.1:5555 -q -p "$APP_PID" -l scripts/ssl_bypass.js >> analysis-run/frida-console.log 2>&1
+                fi
               fi
-              sleep 3
+              sleep 1
             done
           ) &
           echo $! > frida.pid
