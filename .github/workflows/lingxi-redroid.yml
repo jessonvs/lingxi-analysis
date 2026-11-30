@@ -44,8 +44,11 @@ jobs:
           python -m pip install --upgrade pip --retries 8 --timeout 60
           python -m pip install --retries 8 --timeout 60 "frida==${{ inputs.frida_version }}" frida-tools mitmproxy
           sudo apt-get update || { sleep 10; sudo apt-get update; }
-          sudo apt-get install -y android-tools-adb linux-modules-extra-$(uname -r) || true
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH" || true
+          # adb（包名随发行版不同：adb / android-tools-adb）；与内核模块分开装，避免包名不匹配连坐（redroid #1 教训）
+          sudo apt-get install -y adb || sudo apt-get install -y android-tools-adb
+          command -v adb || { echo "FATAL: adb not available"; exit 1; }
+          # binder 内核模块（缺失不致命：binderfs 内建时直接挂载即可）
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || echo "modules-extra unavailable (binderfs builtin fallback ok)"
 
       - name: Enable binder
         run: |
