@@ -134,7 +134,7 @@ jobs:
           adb -s 127.0.0.1:5555 root || true
           sleep 2
           adb -s 127.0.0.1:5555 shell "getprop | grep -E 'ro.product|ro.build.fingerprint|ro.kernel.qemu|ro.hardware'" > analysis-run/props-before.txt 2>&1 || true
-          adb -s 127.0.0.1:5555 shell "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; for f in /system/build.prop /system/system/build.prop /vendor/build.prop /product/build.prop /system/etc/prop.default; do [ -f \$f ] && echo \"patching \$f\"; done"
+          adb -s 127.0.0.1:5555 shell "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; for f in /system/build.prop /system/system/build.prop /vendor/build.prop /product/build.prop /system/etc/prop.default; do [ -f \$f ] && echo \"patching \$f\"; done; true" || true
           adb -s 127.0.0.1:5555 shell "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; mount -o remount,rw /vendor 2>/dev/null; mount -o remount,rw /product 2>/dev/null; true"
           adb -s 127.0.0.1:5555 shell "for f in /system/build.prop /system/system/build.prop /vendor/build.prop /product/build.prop /system/etc/prop.default; do [ -f \$f ] && (sed -i -E \
             -e 's#^ro.product.brand=.*#ro.product.brand=Xiaomi#' \
