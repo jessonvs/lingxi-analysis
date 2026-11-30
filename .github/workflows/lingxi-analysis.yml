@@ -87,38 +87,6 @@ jobs:
           tail -n 200 emulator.log
           exit 1
 
-      - name: Enable root and install system CA
-        run: |
-          adb root
-          adb wait-for-device
-          adb disable-verity || true
-          adb reboot
-          adb wait-for-device
-          for i in $(seq 1 120); do
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
-              break
-            fi
-            sleep 5
-          done
-          adb root
-          adb wait-for-device
-          adb remount
-          mkdir -p "$HOME/.mitmproxy"
-          timeout 5 mitmdump -q >/dev/null 2>&1 || true
-          openssl x509 -inform DER -in "$HOME/.mitmproxy/mitmproxy-ca-cert.der" -out mitmproxy-ca-cert.crt
-          CERT_NAME="$(openssl x509 -in mitmproxy-ca-cert.crt -subject_hash_old).0"
-          adb push mitmproxy-ca-cert.crt "/system/etc/security/cacerts/$CERT_NAME"
-          adb shell chmod 644 "/system/etc/security/cacerts/$CERT_NAME"
-          adb reboot
-          adb wait-for-device
-          for i in $(seq 1 120); do
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
-              exit 0
-            fi
-            sleep 5
-          done
-          exit 1
-
       - name: Download APK
         run: |
           curl -fL --retry 3 "${{ inputs.apk_url }}" -o app.apk
