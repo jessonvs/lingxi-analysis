@@ -106,20 +106,34 @@ def main():
         "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity")
     time.sleep(8)
 
-    for _ in range(8):
+    for attempt in range(12):
         nodes = dump_ui(out / "startup.xml")
+        # 弹窗消失即通过
+        if not find_node(nodes, text="欢迎使用中国移动", contains=True):
+            if attempt > 0:
+                dump_ui(out / "privacy-done.xml")
+            break
         if close_popups(nodes):
             continue
         if args.agree_privacy.lower() == "true":
             agree = find_node(nodes, text="同意", contains=True)
-            if agree and agree["clickable"]:
-                # 先勾选"查阅并同意"复选框——不勾选直接点同意无效（redroid #3 教训）
-                cb = find_node(nodes, rid="cb_privacy_service", contains=True) or find_node(nodes, rid="checkbox_temp", contains=True) \
-                    or find_node(nodes, text="查阅并同意", contains=True)
-                if cb:
-                    tap_node(cb)
-                    time.sleep(1.5)
-                tap_node(agree)
+            if agree:
+                # 自适应勾选：cb → 触摸代理条 → 整行，每档 tap 后验证弹窗是否消失（redroid #3-#5 教训）
+                tapped = False
+                for target in (
+                    find_node(nodes, rid="cb_privacy_service", contains=True),
+                    find_node(nodes, rid="checkbox_temp", contains=True),
+                    find_node(nodes, rid="lly_privacy_service", contains=True),
+                    find_node(nodes, text="查阅并同意", contains=True),
+                ):
+                    if target:
+                        tap_node(target)
+                        time.sleep(1.2)
+                        tapped = True
+                        agree = find_node(dump_ui(out / "privacy-check.xml"), text="同意", contains=True)
+                        if agree is None:
+                            break  # 弹窗已消失
+                tap_node(agree) if agree else None
                 time.sleep(3)
                 continue
         break
