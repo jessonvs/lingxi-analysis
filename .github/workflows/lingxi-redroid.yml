@@ -88,6 +88,25 @@ jobs:
           done
           adb -s 127.0.0.1:5555 shell getprop ro.build.version.release || true
 
+      - name: Fix container DNS
+        run: |
+          # redroid host 网络下 Android 不继承宿主 DNS（redroid #6 政策页 ERR_TIMED_OUT）
+          adb -s 127.0.0.1:5555 shell setprop net.dns1 8.8.8.8 || true
+          adb -s 127.0.0.1:5555 shell setprop net.dns2 1.1.1.1 || true
+          adb -s 127.0.0.1:5555 shell ndc resolver setnetdns 1 "" 8.8.8.8 1.1.1.1 || true
+          adb -s 127.0.0.1:5555 shell settings put global private_dns_mode off || true
+          adb -s 127.0.0.1:5555 shell getprop net.dns1 || true
+
+      - name: Network diagnostics
+        run: |
+          echo "=== host side ==="
+          getent hosts h.app.coc.10086.cn || echo "host DNS FAIL"
+          curl -sS -o /dev/null -w "host curl status=%{http_code} time=%{time_total}s\n" --max-time 15 https://h.app.coc.10086.cn/ || echo "host curl FAIL"
+          echo "=== android side ==="
+          adb -s 127.0.0.1:5555 shell getprop net.dns1 || true
+          adb -s 127.0.0.1:5555 shell ping -c 2 -W 3 8.8.8.8 || echo "ping 8.8.8.8 FAIL"
+          adb -s 127.0.0.1:5555 shell ping -c 2 -W 3 h.app.coc.10086.cn || echo "ping domain FAIL (dns or geo-block)"
+
       - name: Download APK
         run: |
           curl -fL --retry 3 "${{ inputs.apk_url }}" -o app.apk
