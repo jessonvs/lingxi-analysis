@@ -87,6 +87,9 @@ jobs:
             sleep 5
           done
           adb -s 127.0.0.1:5555 shell getprop ro.build.version.release || true
+          # SELinux permissive：排除 dontaudit 干扰诊断，也给 carrier App 宽松运行环境
+          adb -s 127.0.0.1:5555 shell setenforce 0 || true
+          adb -s 127.0.0.1:5555 shell getenforce || true
 
       - name: Fix container DNS
         run: |
@@ -117,10 +120,11 @@ jobs:
       - name: Dump app data layout (diagnostic)
         if: always()
         run: |
-          # 找隐私协议持久化位置（redroid 的 /data/data 符号链接缺失，用 /data/user/0/）
+          # /data/user/0/<pkg> 对 adb shell 域显示 ENOENT（SELinux dontaudit），先关 enforcing 再看
           adb -s 127.0.0.1:5555 root || true
           sleep 2
-          adb -s 127.0.0.1:5555 shell "id; ls -la /data/user/0/com.greenpoint.android.mc10086.activity/ 2>&1; find /data/user/0/com.greenpoint.android.mc10086.activity/ -maxdepth 2 -type f 2>&1 | head -50" > analysis-run/appdata.txt 2>&1 || true
+          adb -s 127.0.0.1:5555 shell "getenforce; setenforce 0; getenforce" > analysis-run/appdata.txt 2>&1 || true
+          adb -s 127.0.0.1:5555 shell "id; dumpsys package com.greenpoint.android.mc10086.activity 2>/dev/null | grep -E 'dataDir|codePath' | head -5; ls -la /data/user/0/com.greenpoint.android.mc10086.activity/ 2>&1; find /data/user/0/com.greenpoint.android.mc10086.activity/ -maxdepth 2 -type f 2>&1 | head -50; df -h /data" >> analysis-run/appdata.txt 2>&1 || true
           adb -s 127.0.0.1:5555 shell "for f in /data/user/0/com.greenpoint.android.mc10086.activity/shared_prefs/*.xml /data/user/0/com.greenpoint.android.mc10086.activity/files/*; do echo \"===== \$f\"; head -c 2000 \"\$f\" 2>/dev/null; echo; done" > analysis-run/appdata-files.txt 2>&1 || true
           wc -c analysis-run/appdata.txt analysis-run/appdata-files.txt || true
 
