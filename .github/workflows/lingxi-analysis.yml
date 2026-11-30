@@ -109,6 +109,10 @@ jobs:
           adb push frida-server /data/local/tmp/frida-server
           adb shell chmod 755 /data/local/tmp/frida-server
           adb shell "nohup /data/local/tmp/frida-server -D </dev/null >/data/local/tmp/frida-server.log 2>&1 &"
+          mkdir -p "$HOME/.cache/frida"
+          curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-gadget-${FRIDA_VERSION}-android-arm64.so.xz" -o frida-gadget.xz
+          unxz -f frida-gadget.xz
+          mv frida-gadget "$HOME/.cache/frida/gadget-android-arm64.so"
           for i in $(seq 1 30); do
             if timeout 5 frida-ps -U >/dev/null 2>&1; then
               exit 0
