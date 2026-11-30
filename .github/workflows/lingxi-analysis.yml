@@ -104,7 +104,7 @@ jobs:
           adb uninstall com.greenpoint.android.mc10086.activity || true
           adb install app.apk
           # 预热：首次冷启动触发 dex2oat（TCG 软件仿真下可达数分钟），避免 UI 自动化超时
-          adb shell monkey -p com.greenpoint.android.mc10086.activity -c android.intent.category.LAUNCHER 1 || true
+          adb shell am start -W -n com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity || true
           for i in $(seq 1 60); do
             if [ -n "$(adb shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ]; then
               echo "app process up after ~$((i*5))s"
