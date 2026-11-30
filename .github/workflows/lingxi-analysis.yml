@@ -1,0 +1,174 @@
+name: lingxi-analysis
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "APK 下载直链（GitHub Release 或临时文件直链）"
+        required: true
+      frida_version:
+        description: "Frida 版本"
+        required: false
+        default: "17.9.10"
+      message:
+        description: "自动发送给灵犀的测试消息"
+        required: false
+        default: "hello from github actions"
+      agree_privacy:
+        description: "是否在测试模拟器上自动点击隐私协议同意"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install host tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "frida==${{ inputs.frida_version }}" frida-tools mitmproxy
+          sudo apt-get update
+          sudo apt-get install -y openssl unzip xz-utils
+
+      - name: Prepare Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-30;default;arm64-v8a"
+
+      - name: Create AVD
+        run: |
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name lingxi --package "system-images;android-30;default;arm64-v8a"
+
+      - name: Start emulator
+        run: |
+          nohup "$ANDROID_HOME/emulator/emulator" -avd lingxi -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -writable-system -camera-back none > emulator.log 2>&1 &
+          adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          tail -n 200 emulator.log
+          exit 1
+
+      - name: Enable root and install system CA
+        run: |
+          adb root
+          adb wait-for-device
+          adb disable-verity || true
+          adb reboot
+          adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              break
+            fi
+            sleep 5
+          done
+          adb root
+          adb wait-for-device
+          adb remount
+          mkdir -p "$HOME/.mitmproxy"
+          timeout 5 mitmdump -q >/dev/null 2>&1 || true
+          openssl x509 -inform DER -in "$HOME/.mitmproxy/mitmproxy-ca-cert.der" -out mitmproxy-ca-cert.crt
+          CERT_NAME="$(openssl x509 -in mitmproxy-ca-cert.crt -subject_hash_old).0"
+          adb push mitmproxy-ca-cert.crt "/system/etc/security/cacerts/$CERT_NAME"
+          adb shell chmod 644 "/system/etc/security/cacerts/$CERT_NAME"
+          adb reboot
+          adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+
+      - name: Download APK
+        run: |
+          curl -fL --retry 3 "${{ inputs.apk_url }}" -o app.apk
+          ls -lh app.apk
+
+      - name: Install APK
+        run: |
+          adb uninstall com.greenpoint.android.mc10086.activity || true
+          adb install app.apk
+
+      - name: Start Frida server
+        run: |
+          FRIDA_VERSION="${{ inputs.frida_version }}"
+          curl -fL --retry 3 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-arm64.xz" -o frida-server.xz
+          unxz -f frida-server.xz
+          adb push frida-server /data/local/tmp/frida-server
+          adb shell chmod 755 /data/local/tmp/frida-server
+          adb shell "/data/local/tmp/frida-server -D"
+
+      - name: Start capture proxy
+        run: |
+          mkdir -p analysis-run
+          nohup mitmdump -q --listen-host 0.0.0.0 --listen-port 8080 -w flows.mitm > mitmproxy.log 2>&1 &
+          echo $! > mitmproxy.pid
+          sleep 2
+
+      - name: Run UI automation and Frida hooks
+        env:
+          FRIDA_VERSION: ${{ inputs.frida_version }}
+        run: |
+          adb shell settings put global http_proxy 10.0.2.2:8080
+          nohup frida -U -f com.greenpoint.android.mc10086.activity -l scripts/ssl_bypass.js > analysis-run/frida-console.log 2>&1 &
+          echo $! > frida.pid
+          sleep 12
+          python scripts/auto_lingxi.py \
+            --text "${{ inputs.message }}" \
+            --out analysis-run \
+            --agree-privacy "${{ inputs.agree_privacy }}"
+          adb shell settings put global http_proxy :0
+          adb logcat -d > analysis-run/logcat.txt || true
+          adb exec-out screencap -p > analysis-run/final.png || true
+          if [ -f frida.pid ]; then kill $(cat frida.pid) || true; fi
+
+      - name: Stop capture proxy
+        if: always()
+        run: |
+          adb shell settings put global http_proxy :0 || true
+          if [ -f frida.pid ]; then kill $(cat frida.pid) || true; fi
+          if [ -f mitmproxy.pid ]; then kill $(cat mitmproxy.pid) || true; fi
+          sleep 2
+
+      - name: Export flows
+        if: always()
+        run: |
+          python scripts/export_flows.py flows.mitm analysis-run/flows.json
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lingxi-analysis
+          path: |
+            analysis-run/**
+            flows.mitm
+            emulator.log
+            mitmproxy.log
+          retention-days: 7
