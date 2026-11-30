@@ -100,7 +100,7 @@ jobs:
       - name: Start Frida server
         run: |
           FRIDA_VERSION="${{ inputs.frida_version }}"
-          curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-x86_64.xz" -o frida-server.xz
+          curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-arm64.xz" -o frida-server.xz
           unxz -f frida-server.xz
           adb push frida-server /data/local/tmp/frida-server
           adb shell chmod 755 /data/local/tmp/frida-server
@@ -131,14 +131,17 @@ jobs:
           nohup frida -U -f com.greenpoint.android.mc10086.activity -l scripts/ssl_bypass.js > analysis-run/frida-console.log 2>&1 &
           echo $! > frida.pid
           sleep 12
+          set +e
           python scripts/auto_lingxi.py \
             --text "${{ inputs.message }}" \
             --out analysis-run \
             --agree-privacy "${{ inputs.agree_privacy }}"
+          ui_status=$?
           adb shell settings put global http_proxy :0
           adb logcat -d > analysis-run/logcat.txt || true
           adb exec-out screencap -p > analysis-run/final.png || true
           if [ -f frida.pid ]; then kill $(cat frida.pid) || true; fi
+          exit $ui_status
 
       - name: Stop capture proxy
         if: always()
