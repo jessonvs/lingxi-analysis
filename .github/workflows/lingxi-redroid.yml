@@ -97,7 +97,7 @@ jobs:
         run: |
           adb -s 127.0.0.1:5555 uninstall com.greenpoint.android.mc10086.activity || true
           adb -s 127.0.0.1:5555 install app.apk
-          adb -s 127.0.0.1:5555 shell monkey -p com.greenpoint.android.mc10086.activity -c android.intent.category.LAUNCHER 1 || true
+          adb -s 127.0.0.1:5555 shell am start -W -n com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity || true
           for i in $(seq 1 40); do
             if [ -n "$(adb -s 127.0.0.1:5555 shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ]; then
               echo "app process up after ~$((i*5))s"
