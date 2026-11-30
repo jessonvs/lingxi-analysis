@@ -113,10 +113,12 @@ def main():
             if attempt > 0:
                 dump_ui(out / "privacy-done.xml")
             break
-        # 同意后政策页 WebView 加载失败会卡流程（redroid #6：ERR_TIMED_OUT），按 BACK 逃生
+        # 同意后政策页 WebView 加载失败会卡流程：webview shell 常驻进程缓存了代理设置前的
+        # 网络状态，先 force-stop 再 BACK，App 复活后重开会用新代理（redroid #8/#9 教训）
         if find_node(nodes, text="Webpage not available", contains=True) \
                 or find_node(nodes, desc="About WebView", contains=True) \
                 or find_node(nodes, text="WebView Browser Tester", contains=True):
+            adb("shell", "am", "force-stop", "org.chromium.webview_shell", check=False)
             adb("shell", "input", "keyevent", "4")
             time.sleep(2)
             continue
@@ -147,10 +149,11 @@ def main():
 
     for _ in range(6):
         nodes = dump_ui(out / "before-lingxi.xml")
-        # 政策 WebView 卡住：按 BACK 返回 App（webview shell 是独立任务）
+        # 政策 WebView 卡住：force-stop webview shell（常驻进程缓存无代理状态）+ BACK 返回 App
         if find_node(nodes, text="Webpage not available", contains=True) \
                 or find_node(nodes, desc="About WebView", contains=True) \
                 or find_node(nodes, text="WebView Browser Tester", contains=True):
+            adb("shell", "am", "force-stop", "org.chromium.webview_shell", check=False)
             adb("shell", "input", "keyevent", "4")
             time.sleep(2)
             continue
