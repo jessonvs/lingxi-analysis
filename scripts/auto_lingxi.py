@@ -147,6 +147,20 @@ def main():
 
     for _ in range(6):
         nodes = dump_ui(out / "before-lingxi.xml")
+        # 政策 WebView 卡住：按 BACK 返回 App（webview shell 是独立任务）
+        if find_node(nodes, text="Webpage not available", contains=True) \
+                or find_node(nodes, desc="About WebView", contains=True) \
+                or find_node(nodes, text="WebView Browser Tester", contains=True):
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(2)
+            continue
+        # App 进程若被系统回收/自杀则复活
+        alive = adb("shell", "pidof", "com.greenpoint.android.mc10086.activity", check=False).strip()
+        if not alive:
+            adb("shell", "am", "start", "-W", "-n",
+                "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity",
+                check=False)
+            time.sleep(4)
         if close_popups(nodes):
             continue
         entry = find_node(nodes, text="AI灵犀", contains=True)
