@@ -1,0 +1,188 @@
+name: lingxi-redroid
+
+# 试验 B：ARM runner + redroid（容器化原生 arm64 Android，无模拟器、无翻译层）
+# 前提：GitHub ARM runner 内核提供 binder（linux-modules-extra）
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "APK 下载直链"
+        required: false
+        default: "https://github.com/jessonvs/lingxi-analysis/releases/download/v1.0.0/ChinaMobile_11.9.5_119500.apk"
+      frida_version:
+        description: "Frida 版本"
+        required: false
+        default: "17.9.10"
+      message:
+        description: "自动发送给灵犀的测试消息"
+        required: false
+        default: "hello from github actions"
+      agree_privacy:
+        description: "是否自动点击隐私协议同意"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install host tools
+        run: |
+          python -m pip install --upgrade pip --retries 8 --timeout 60
+          python -m pip install --retries 8 --timeout 60 "frida==${{ inputs.frida_version }}" frida-tools mitmproxy
+          sudo apt-get update || { sleep 10; sudo apt-get update; }
+          sudo apt-get install -y android-tools-adb linux-modules-extra-$(uname -r) || true
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH" || true
+
+      - name: Enable binder
+        run: |
+          set -x
+          uname -a
+          # 内核 binder 支持探测与装载（binderfs 优先）
+          if [ -e /proc/config.gz ]; then zcat /proc/config.gz | grep -E "BINDER|ASHMEM" || true; fi
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" || sudo modprobe binder_linux || echo "modprobe failed, trying binderfs mount only"
+          sudo mkdir -p /dev/binderfs
+          sudo mount -t binder binder /dev/binderfs || echo "binderfs mount failed"
+          ls /dev/binderfs || true
+
+      - name: Start redroid
+        run: |
+          mkdir -p ~/redroid-data
+          docker run -itd --rm --privileged --network host \
+            -v ~/redroid-data:/data \
+            --name lingxi \
+            redroid/redroid:13.0.0-latest \
+            androidboot.redroid_width=720 \
+            androidboot.redroid_height=1280 \
+            androidboot.redroid_dpi=320 \
+            androidboot.redroid_gpu_mode=guest
+          # 等 adb 端点出现并连接
+          for i in $(seq 1 60); do
+            adb connect 127.0.0.1:5555 >/dev/null 2>&1 && adb devices | grep -q "5555" && break
+            sleep 5
+          done
+          adb devices
+          # 等 boot 完成
+          for i in $(seq 1 120); do
+            if [ "$(adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              echo "redroid boot completed after $((i*5))s"
+              break
+            fi
+            sleep 5
+          done
+          adb -s 127.0.0.1:5555 shell getprop ro.build.version.release || true
+
+      - name: Download APK
+        run: |
+          curl -fL --retry 3 "${{ inputs.apk_url }}" -o app.apk
+          ls -lh app.apk
+
+      - name: Install APK
+        run: |
+          adb -s 127.0.0.1:5555 uninstall com.greenpoint.android.mc10086.activity || true
+          adb -s 127.0.0.1:5555 install app.apk
+          adb -s 127.0.0.1:5555 shell monkey -p com.greenpoint.android.mc10086.activity -c android.intent.category.LAUNCHER 1 || true
+          for i in $(seq 1 40); do
+            if [ -n "$(adb -s 127.0.0.1:5555 shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ]; then
+              echo "app process up after ~$((i*5))s"
+              break
+            fi
+            sleep 5
+          done
+          sleep 10
+
+      - name: Start Frida server
+        run: |
+          FRIDA_VERSION="${{ inputs.frida_version }}"
+          curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-arm64.xz" -o frida-server.xz
+          unxz -f frida-server.xz
+          adb -s 127.0.0.1:5555 push frida-server /data/local/tmp/frida-server
+          adb -s 127.0.0.1:5555 shell chmod 755 /data/local/tmp/frida-server
+          adb -s 127.0.0.1:5555 shell "nohup /data/local/tmp/frida-server -D </dev/null >/data/local/tmp/frida-server.log 2>&1 &"
+          mkdir -p "$HOME/.cache/frida"
+          curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-gadget-${FRIDA_VERSION}-android-arm64.so.xz" -o frida-gadget.xz
+          unxz -f frida-gadget.xz
+          mv frida-gadget "$HOME/.cache/frida/gadget-android-arm64.so"
+          for i in $(seq 1 30); do
+            if [ -n "$(adb -s 127.0.0.1:5555 shell pidof frida-server 2>/dev/null | tr -d '\r')" ]; then
+              if timeout 10 frida-ps -D 127.0.0.1:5555 >/dev/null 2>&1; then
+                echo "frida-server is alive"
+                exit 0
+              fi
+            fi
+            sleep 1
+          done
+          adb -s 127.0.0.1:5555 shell cat /data/local/tmp/frida-server.log || true
+          exit 1
+
+      - name: Start capture proxy
+        run: |
+          mkdir -p analysis-run
+          touch flows.mitm
+          nohup mitmdump -q --listen-host 0.0.0.0 --listen-port 8080 -w flows.mitm > mitmproxy.log 2>&1 &
+          echo $! > mitmproxy.pid
+          sleep 2
+
+      - name: Run UI automation and Frida hooks
+        run: |
+          # --network host 模式下容器直接访问宿主机 127.0.0.1:8080
+          adb -s 127.0.0.1:5555 shell settings put global http_proxy 127.0.0.1:8080
+          set +e
+          rm -f analysis-run/frida-console.log
+          (
+            for i in $(seq 1 40); do
+              if [ -n "$(adb -s 127.0.0.1:5555 shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ] \
+                 && ! grep -q "ssl-bypass] loaded" analysis-run/frida-console.log 2>/dev/null; then
+                echo "--- attach attempt $i ---" >> analysis-run/frida-console.log
+                frida -D 127.0.0.1:5555 -q -n com.greenpoint.android.mc10086.activity -l scripts/ssl_bypass.js >> analysis-run/frida-console.log 2>&1
+              fi
+              sleep 3
+            done
+          ) &
+          echo $! > frida.pid
+          python scripts/auto_lingxi.py \
+            --text "${{ inputs.message }}" \
+            --out analysis-run \
+            --agree-privacy "${{ inputs.agree_privacy }}"
+          ui_status=$?
+          adb -s 127.0.0.1:5555 shell settings put global http_proxy :0
+          adb -s 127.0.0.1:5555 logcat -d > analysis-run/logcat.txt || true
+          adb -s 127.0.0.1:5555 exec-out screencap -p > analysis-run/final.png || true
+          if [ -f frida.pid ]; then kill $(cat frida.pid) 2>/dev/null || true; pkill -f "frida -U" 2>/dev/null || true; fi
+          exit $ui_status
+
+      - name: Stop capture proxy
+        if: always()
+        run: |
+          if [ -f mitmproxy.pid ]; then kill $(cat mitmproxy.pid) || true; fi
+          sleep 2
+
+      - name: Export flows
+        if: always()
+        run: |
+          [ -f flows.mitm ] || touch flows.mitm
+          python scripts/export_flows.py flows.mitm analysis-run/flows.json
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lingxi-redroid
+          path: |
+            analysis-run/**
+            flows.mitm
+            mitmproxy.log
+          retention-days: 7
