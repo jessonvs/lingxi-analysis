@@ -123,7 +123,7 @@ jobs:
           # SELinux 是 Disabled，数据目录仍不存在 → 查包管理器/进程/挂载三个视角
           adb -s 127.0.0.1:5555 root || true
           sleep 2
-          adb -s 127.0.0.1:5555 shell "id; echo '--- pm view ---'; pm list packages 2>/dev/null | grep -i green; pm path com.greenpoint.android.mc10086.activity 2>&1; echo '--- process view ---'; ps -A -o PID,USER,NAME 2>/dev/null | grep -i greenpoint; echo '--- data dirs ---'; ls /data/user/0/ 2>&1 | head -25; ls /data/data/ 2>&1 | head -10; echo '--- mounts ---'; mount 2>/dev/null | grep -E '/data' | head -5; df -h /data /storage/emulated 2>&1 | head -6" > analysis-run/appdata.txt 2>&1 || true
+          adb -s 127.0.0.1:5555 shell "id; echo '--- pm sanity ---'; pm list packages 2>&1 | wc -l; pm list packages -3 2>&1 | head -10; echo '--- pm view ---'; pm list packages 2>/dev/null | grep -i green; pm path com.greenpoint.android.mc10086.activity 2>&1; echo '--- process view ---'; ps -A -o PID,USER,NAME 2>/dev/null | grep -i greenpoint; echo '--- data dirs ---'; ls /data/user/0/ 2>&1 | grep -iE 'green|cmcc' ; ls /data/user/0/ 2>&1 | wc -l; echo '--- mounts ---'; mount 2>/dev/null | grep -E '/data' | head -5" > analysis-run/appdata.txt 2>&1 || true
           adb -s 127.0.0.1:5555 shell "for f in /data/user/0/com.greenpoint.android.mc10086.activity/shared_prefs/*.xml /data/user/0/com.greenpoint.android.mc10086.activity/files/*; do echo \"===== \$f\"; head -c 2000 \"\$f\" 2>/dev/null; echo; done" > analysis-run/appdata-files.txt 2>&1 || true
           wc -c analysis-run/appdata.txt analysis-run/appdata-files.txt || true
 
