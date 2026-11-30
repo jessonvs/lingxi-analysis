@@ -150,11 +150,26 @@ jobs:
           adb -s 127.0.0.1:5555 shell cat /data/local/tmp/frida-server.log || true
           exit 1
 
+      - name: TLS legacy renegotiation compat
+        run: |
+          # 中国移动服务端要求 legacy renegotiation（OpenSSL 3 默认拒绝，host curl 实测报错）。
+          # 用 OPENSSL_CONF 环境变量作用域限定，不改系统配置。
+          cat > /tmp/openssl-legacy.cnf <<'EOF'
+          openssl_conf = openssl_init
+          [openssl_init]
+          ssl_conf = ssl_sect
+          [ssl_sect]
+          system_default = system_default_sect
+          [system_default_sect]
+          Options = UnsafeLegacyRenegotiation
+          EOF
+          echo "OPENSSL_CONF=/tmp/openssl-legacy.cnf" >> "$GITHUB_ENV"
+
       - name: Start capture proxy
         run: |
           mkdir -p analysis-run
           touch flows.mitm
-          nohup mitmdump -q --listen-host 0.0.0.0 --listen-port 8080 -w flows.mitm > mitmproxy.log 2>&1 &
+          nohup mitmdump -q --listen-host 0.0.0.0 --listen-port 8080 --set ssl_insecure=true -w flows.mitm > mitmproxy.log 2>&1 &
           echo $! > mitmproxy.pid
           sleep 2
 
