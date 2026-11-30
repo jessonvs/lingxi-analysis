@@ -102,13 +102,24 @@ jobs:
 
       - name: Network diagnostics
         run: |
-          echo "=== host side ==="
-          getent hosts h.app.coc.10086.cn || echo "host DNS FAIL"
-          curl -sS -o /dev/null -w "host curl status=%{http_code} time=%{time_total}s\n" --max-time 15 https://h.app.coc.10086.cn/ || echo "host curl FAIL"
-          echo "=== android side ==="
-          adb -s 127.0.0.1:5555 shell getprop net.dns1 || true
-          adb -s 127.0.0.1:5555 shell ping -c 2 -W 3 8.8.8.8 || echo "ping 8.8.8.8 FAIL"
-          adb -s 127.0.0.1:5555 shell ping -c 2 -W 3 h.app.coc.10086.cn || echo "ping domain FAIL (dns or geo-block)"
+          mkdir -p analysis-run
+          {
+            echo "=== host side ==="
+            getent hosts h.app.coc.10086.cn || echo "host DNS FAIL"
+            curl -sS -o /dev/null -w "host curl status=%{http_code} time=%{time_total}s\n" --max-time 15 https://h.app.coc.10086.cn/ || echo "host curl FAIL"
+            echo "=== android side ==="
+            adb -s 127.0.0.1:5555 shell getprop net.dns1 || true
+            adb -s 127.0.0.1:5555 shell ping -c 2 -W 3 h.app.coc.10086.cn || echo "ping domain FAIL"
+            echo "=== android resolve via host stub ==="
+            adb -s 127.0.0.1:5555 shell getprop net.dns1 net.dns2 || true
+          } | tee analysis-run/network-diag.txt
+
+      - name: Dump app data layout (diagnostic)
+        if: always()
+        run: |
+          # 找隐私协议持久化位置（shared_prefs 为空，可能在 files/ 或 databases/）
+          adb -s 127.0.0.1:5555 shell "ls -la /data/data/com.greenpoint.android.mc10086.activity/ 2>/dev/null; find /data/data/com.greenpoint.android.mc10086.activity/ -maxdepth 2 -type f 2>/dev/null | head -40" > analysis-run/appdata.txt 2>&1 || true
+          wc -c analysis-run/appdata.txt || true
 
       - name: Download APK
         run: |
@@ -180,6 +191,10 @@ jobs:
         run: |
           # --network host 模式下容器直接访问宿主机 127.0.0.1:8080
           adb -s 127.0.0.1:5555 shell settings put global http_proxy 127.0.0.1:8080
+          # 兼容读取 legacy 三元组设置的组件（部分 Chromium 分支）
+          adb -s 127.0.0.1:5555 shell settings put global global_http_proxy_host 127.0.0.1
+          adb -s 127.0.0.1:5555 shell settings put global global_http_proxy_port 8080
+          adb -s 127.0.0.1:5555 shell settings put global global_http_proxy_exclusion_list "" || true
           set +e
           rm -f analysis-run/frida-console.log
           (
