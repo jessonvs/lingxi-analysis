@@ -57,6 +57,8 @@ jobs:
           mv "$HOME/android-sdk/cmdline-tools/cmdline-tools" "$HOME/android-sdk/cmdline-tools/latest"
           echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/.android/avd"
 
       - name: Prepare Android SDK
         run: |
@@ -70,12 +72,13 @@ jobs:
       - name: Create AVD
         run: |
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name lingxi --package "system-images;android-30;google_apis;x86_64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list avd
 
       - name: Start emulator
         run: |
           nohup "$ANDROID_HOME/emulator/emulator" -avd lingxi -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -writable-system -camera-back none > emulator.log 2>&1 &
-          adb wait-for-device
-          for i in $(seq 1 120); do
+          timeout 180 adb wait-for-device || { tail -n 200 emulator.log; exit 1; }
+          for i in $(seq 1 60); do
             if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
               exit 0
             fi
