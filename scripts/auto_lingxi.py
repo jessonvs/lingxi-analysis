@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-def adb(*args, check=True):
+def adb(*args, check=True, timeout=90):
     result = subprocess.run(
         ["adb", *args],
         stdout=subprocess.PIPE,
@@ -14,6 +14,7 @@ def adb(*args, check=True):
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=timeout,
     )
     if check and result.returncode != 0:
         raise RuntimeError(f"adb {' '.join(args)} failed: {result.stderr.strip()}")
@@ -21,8 +22,9 @@ def adb(*args, check=True):
 
 
 def dump_ui(path):
-    adb("shell", "uiautomator", "dump", "/sdcard/window.xml", check=False)
-    adb("pull", "/sdcard/window.xml", str(path), check=False)
+    # uiautomator dump 在 redroid 上可能挂死，必须带超时（runner 被饿死教训 #20）
+    adb("shell", "uiautomator", "dump", "/sdcard/window.xml", check=False, timeout=45)
+    adb("pull", "/sdcard/window.xml", str(path), check=False, timeout=45)
     if not path.exists():
         return []
     try:
@@ -106,7 +108,10 @@ def main():
         "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity")
     time.sleep(8)
 
-    for attempt in range(20):
+    deadline = time.time() + 600  # 10 分钟总预算，防止 runner 被饿死（#20 教训）
+    for attempt in range(12):
+        if time.time() > deadline:
+            break
         dump_name = "startup.xml" if attempt < 4 else "before-lingxi.xml"
         nodes = dump_ui(out / dump_name)
 
