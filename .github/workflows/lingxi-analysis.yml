@@ -31,12 +31,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -62,7 +56,7 @@ jobs:
 
       - name: Start emulator
         run: |
-          nohup "$ANDROID_HOME/emulator/emulator" -avd lingxi -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -writable-system -camera-back none > emulator.log 2>&1 &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd lingxi -no-window -no-accel -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -writable-system -camera-back none > emulator.log 2>&1 &
           adb wait-for-device
           for i in $(seq 1 120); do
             if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
