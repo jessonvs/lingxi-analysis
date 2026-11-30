@@ -5,7 +5,8 @@ on:
     inputs:
       apk_url:
         description: "APK 下载直链（GitHub Release 或临时文件直链）"
-        required: true
+        required: false
+        default: "https://github.com/jessonvs/lingxi-analysis/releases/download/v1.0.0/ChinaMobile_11.9.5_119500.apk"
       frida_version:
         description: "Frida 版本"
         required: false
@@ -25,8 +26,9 @@ permissions:
 
 jobs:
   analyze:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # ARM 原生 runner：模拟器跑 arm64-v8a 原生镜像，绕开 ndk_translation（x86_64 翻译层在 FindClass 处 SIGSEGV）
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,8 +36,9 @@ jobs:
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          ls -la /dev/kvm 2>/dev/null || echo "NO-KVM: emulator will fall back to TCG (slow boot)"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -65,24 +68,26 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-30;google_apis;arm64-v8a"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
 
       - name: Create AVD
         run: |
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name lingxi --package "system-images;android-30;google_apis;x86_64"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name lingxi --package "system-images;android-30;google_apis;arm64-v8a"
           "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list avd
 
       - name: Start emulator
         run: |
-          nohup "$ANDROID_HOME/emulator/emulator" -avd lingxi -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -writable-system -camera-back none > emulator.log 2>&1 &
-          timeout 180 adb wait-for-device || { tail -n 200 emulator.log; exit 1; }
-          for i in $(seq 1 60); do
+          nohup "$ANDROID_HOME/emulator/emulator" -avd lingxi -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -writable-system -camera-back none -cores 4 > emulator.log 2>&1 &
+          timeout 900 adb wait-for-device || { tail -n 200 emulator.log; exit 1; }
+          # 无 KVM 时 TCG 软件仿真启动可达 20+ 分钟，放宽等待
+          for i in $(seq 1 150); do
             if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              echo "boot completed after $((i*10))s"
               exit 0
             fi
-            sleep 5
+            sleep 10
           done
           tail -n 200 emulator.log
           exit 1
@@ -96,6 +101,17 @@ jobs:
         run: |
           adb uninstall com.greenpoint.android.mc10086.activity || true
           adb install app.apk
+          # 预热：首次冷启动触发 dex2oat（TCG 软件仿真下可达数分钟），避免 UI 自动化超时
+          adb shell monkey -p com.greenpoint.android.mc10086.activity -c android.intent.category.LAUNCHER 1 || true
+          for i in $(seq 1 60); do
+            if [ -n "$(adb shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ]; then
+              echo "app process up after ~$((i*5))s"
+              break
+            fi
+            sleep 5
+          done
+          sleep 10
+          adb shell pidof com.greenpoint.android.mc10086.activity || echo "WARN: app process not alive after warm-up"
 
       - name: Start Frida server
         run: |
@@ -104,6 +120,7 @@ jobs:
           adb shell id
           adb shell setenforce 0 || true
           FRIDA_VERSION="${{ inputs.frida_version }}"
+          # arm64 原生镜像 ↔ arm64 frida（x86_64 模拟器时代装 arm64 是必崩组合）
           curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-arm64.xz" -o frida-server.xz
           unxz -f frida-server.xz
           adb push frida-server /data/local/tmp/frida-server
@@ -113,14 +130,19 @@ jobs:
           curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-gadget-${FRIDA_VERSION}-android-arm64.so.xz" -o frida-gadget.xz
           unxz -f frida-gadget.xz
           mv frida-gadget "$HOME/.cache/frida/gadget-android-arm64.so"
+          # 硬校验：jailed 模式下 frida-ps -U 也能列应用（假阳性），必须确认 frida-server 进程真实存活
           for i in $(seq 1 30); do
-            if timeout 5 frida-ps -U >/dev/null 2>&1; then
-              exit 0
+            if [ -n "$(adb shell pidof frida-server 2>/dev/null | tr -d '\r')" ]; then
+              if timeout 10 frida-ps -U >/dev/null 2>&1; then
+                echo "frida-server is alive"
+                exit 0
+              fi
             fi
             sleep 1
           done
+          echo "--- frida-server.log ---"
           adb shell cat /data/local/tmp/frida-server.log || true
-          adb shell pidof frida-server || true
+          adb shell pidof frida-server || echo "frida-server NOT running"
           exit 1
 
       - name: Start capture proxy
