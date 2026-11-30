@@ -99,6 +99,9 @@ jobs:
 
       - name: Start Frida server
         run: |
+          adb root || true
+          timeout 60 adb wait-for-device || true
+          adb shell id
           FRIDA_VERSION="${{ inputs.frida_version }}"
           curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-arm64.xz" -o frida-server.xz
           unxz -f frida-server.xz
