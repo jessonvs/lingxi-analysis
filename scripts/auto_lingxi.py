@@ -113,6 +113,13 @@ def main():
             if attempt > 0:
                 dump_ui(out / "privacy-done.xml")
             break
+        # 同意后政策页 WebView 加载失败会卡流程（redroid #6：ERR_TIMED_OUT），按 BACK 逃生
+        if find_node(nodes, text="Webpage not available", contains=True) \
+                or find_node(nodes, desc="About WebView", contains=True) \
+                or find_node(nodes, text="WebView Browser Tester", contains=True):
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(2)
+            continue
         if close_popups(nodes):
             continue
         if args.agree_privacy.lower() == "true":
