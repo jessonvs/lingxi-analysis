@@ -101,7 +101,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     adb("shell", "am", "force-stop", "com.greenpoint.android.mc10086.activity")
-    adb("shell", "monkey", "-p", "com.greenpoint.android.mc10086.activity", "-c", "android.intent.category.LAUNCHER", "1")
+    # monkey 在 redroid 上注入受限（SYS_KEYS 警告后以非零码退出，App 根本不启动），改用 am start 直拉启动页
+    adb("shell", "am", "start", "-W", "-n",
+        "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity")
     time.sleep(8)
 
     for _ in range(8):
