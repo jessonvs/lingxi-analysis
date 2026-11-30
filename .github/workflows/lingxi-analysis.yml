@@ -26,8 +26,9 @@ permissions:
 
 jobs:
   analyze:
-    # ARM 原生 runner：模拟器跑 arm64-v8a 原生镜像，绕开 ndk_translation（x86_64 翻译层在 FindClass 处 SIGSEGV）
-    runs-on: ubuntu-24.04-arm
+    # 试验 A：x86_64 runner（KVM 保证）+ android-34 新版 ndk_translation（旧 API30 翻译层 FindClass SIGSEGV）
+    # 注：Android 模拟器无 Linux ARM64 官方版本（sdkmanager 报 Failed to find package 'emulator'），ARM runner 不可行
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -68,14 +69,14 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-30;google_apis;arm64-v8a" \
-            || { sleep 15; "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-30;google_apis;arm64-v8a"; }
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" \
+            || { sleep 15; "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64"; }
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
 
       - name: Create AVD
         run: |
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name lingxi --package "system-images;android-30;google_apis;arm64-v8a"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name lingxi --package "system-images;android-34;google_apis;x86_64"
           "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list avd
 
       - name: Start emulator
@@ -121,16 +122,16 @@ jobs:
           adb shell id
           adb shell setenforce 0 || true
           FRIDA_VERSION="${{ inputs.frida_version }}"
-          # arm64 原生镜像 ↔ arm64 frida（x86_64 模拟器时代装 arm64 是必崩组合）
-          curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-arm64.xz" -o frida-server.xz
+          # x86_64 镜像 ↔ x86_64 frida（架构必须一致）
+          curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-x86_64.xz" -o frida-server.xz
           unxz -f frida-server.xz
           adb push frida-server /data/local/tmp/frida-server
           adb shell chmod 755 /data/local/tmp/frida-server
           adb shell "nohup /data/local/tmp/frida-server -D </dev/null >/data/local/tmp/frida-server.log 2>&1 &"
           mkdir -p "$HOME/.cache/frida"
-          curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-gadget-${FRIDA_VERSION}-android-arm64.so.xz" -o frida-gadget.xz
+          curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-gadget-${FRIDA_VERSION}-android-x86_64.so.xz" -o frida-gadget.xz
           unxz -f frida-gadget.xz
-          mv frida-gadget "$HOME/.cache/frida/gadget-android-arm64.so"
+          mv frida-gadget "$HOME/.cache/frida/gadget-android-x86_64.so"
           # 硬校验：jailed 模式下 frida-ps -U 也能列应用（假阳性），必须确认 frida-server 进程真实存活
           for i in $(seq 1 30); do
             if [ -n "$(adb shell pidof frida-server 2>/dev/null | tr -d '\r')" ]; then
