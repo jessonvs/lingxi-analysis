@@ -113,6 +113,12 @@ def main():
         if args.agree_privacy.lower() == "true":
             agree = find_node(nodes, text="同意", contains=True)
             if agree and agree["clickable"]:
+                # 先勾选"查阅并同意"复选框——不勾选直接点同意无效（redroid #3 教训）
+                cb = find_node(nodes, rid="cb_privacy_service") or find_node(nodes, rid="checkbox_temp") \
+                    or find_node(nodes, text="查阅并同意", contains=True)
+                if cb:
+                    tap_node(cb)
+                    time.sleep(1.5)
                 tap_node(agree)
                 time.sleep(3)
                 continue
