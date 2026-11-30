@@ -65,6 +65,7 @@ jobs:
         run: |
           mkdir -p ~/redroid-data
           docker run -itd --rm --privileged --network host \
+            --memory=8g --memory-swap=8g --cpus=3 \
             -v ~/redroid-data:/data \
             --name lingxi \
             redroid/redroid:13.0.0-latest \
