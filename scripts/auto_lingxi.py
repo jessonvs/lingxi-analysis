@@ -106,15 +106,12 @@ def main():
         "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity")
     time.sleep(8)
 
-    for attempt in range(12):
-        nodes = dump_ui(out / "startup.xml")
-        # 弹窗消失即通过
-        if not find_node(nodes, text="欢迎使用中国移动", contains=True):
-            if attempt > 0:
-                dump_ui(out / "privacy-done.xml")
-            break
-        # 同意后政策页 WebView 加载失败会卡流程：webview shell 常驻进程缓存了代理设置前的
-        # 网络状态，先 force-stop 再 BACK，App 复活后重开会用新代理（redroid #8/#9 教训）
+    for attempt in range(20):
+        dump_name = "startup.xml" if attempt < 4 else "before-lingxi.xml"
+        nodes = dump_ui(out / dump_name)
+
+        # 1) 政策 WebView 前台（此版本首启可能先弹政策页再弹协议框）：
+        #    webview shell 常驻进程缓存代理设置前的网络状态，先 force-stop 再 BACK
         if find_node(nodes, text="Webpage not available", contains=True) \
                 or find_node(nodes, desc="About WebView", contains=True) \
                 or find_node(nodes, text="WebView Browser Tester", contains=True):
@@ -122,50 +119,41 @@ def main():
             adb("shell", "input", "keyevent", "4")
             time.sleep(2)
             continue
-        if close_popups(nodes):
-            continue
-        if args.agree_privacy.lower() == "true":
+
+        # 2) 隐私协议弹窗
+        if find_node(nodes, text="欢迎使用中国移动", contains=True):
+            if args.agree_privacy.lower() != "true":
+                break  # 未开同意开关，保持现状交由上层判断
             agree = find_node(nodes, text="同意", contains=True)
             if agree:
-                # 自适应勾选：cb → 触摸代理条 → 整行，每档 tap 后验证弹窗是否消失（redroid #3-#5 教训）
-                tapped = False
+                # 自适应勾选：cb → 触摸代理条 → 整行；勾上复选框可能直接放行（redroid #6 实测）
                 for target in (
                     find_node(nodes, rid="cb_privacy_service", contains=True),
                     find_node(nodes, rid="checkbox_temp", contains=True),
                     find_node(nodes, rid="lly_privacy_service", contains=True),
                     find_node(nodes, text="查阅并同意", contains=True),
                 ):
-                    if target:
-                        tap_node(target)
-                        time.sleep(1.2)
-                        tapped = True
-                        agree = find_node(dump_ui(out / "privacy-check.xml"), text="同意", contains=True)
-                        if agree is None:
-                            break  # 弹窗已消失
-                tap_node(agree) if agree else None
-                time.sleep(3)
-                continue
-        break
-
-    for _ in range(6):
-        nodes = dump_ui(out / "before-lingxi.xml")
-        # 政策 WebView 卡住：force-stop webview shell（常驻进程缓存无代理状态）+ BACK 返回 App
-        if find_node(nodes, text="Webpage not available", contains=True) \
-                or find_node(nodes, desc="About WebView", contains=True) \
-                or find_node(nodes, text="WebView Browser Tester", contains=True):
-            adb("shell", "am", "force-stop", "org.chromium.webview_shell", check=False)
-            adb("shell", "input", "keyevent", "4")
-            time.sleep(2)
+                    if target is None:
+                        continue
+                    tap_node(target)
+                    time.sleep(1.2)
+                    if not find_node(dump_ui(out / "privacy-check.xml"), text="欢迎使用中国移动", contains=True):
+                        break  # 弹窗已消失
+                else:
+                    tap_node(agree)
+                    time.sleep(3)
             continue
-        # App 进程若被系统回收/自杀则复活
+
+        # 3) App 进程死亡：复活（同意后 App 会主动退出，等政策 webview 处理完）
         alive = adb("shell", "pidof", "com.greenpoint.android.mc10086.activity", check=False).strip()
         if not alive:
             adb("shell", "am", "start", "-W", "-n",
                 "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity",
                 check=False)
             time.sleep(4)
-        if close_popups(nodes):
             continue
+
+        # 4) AI 入口
         entry = find_node(nodes, text="AI灵犀", contains=True)
         if entry is None:
             entry = find_node(nodes, desc="AI灵犀", contains=True)
@@ -175,6 +163,7 @@ def main():
             tap_node(entry)
             time.sleep(4)
             break
+        # 5) 访客浏览 / 关闭登录框 / 常规弹窗
         visitor = find_node(nodes, text="访客浏览", contains=True)
         if visitor:
             tap_node(visitor)
@@ -184,6 +173,8 @@ def main():
         if close_login:
             tap_node(close_login)
             time.sleep(3)
+            continue
+        if close_popups(nodes):
             continue
         time.sleep(2)
 
