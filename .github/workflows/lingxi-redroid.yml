@@ -149,13 +149,14 @@ jobs:
             -e 's#^ro.kernel.qemu=.*#ro.kernel.qemu=0#' \
             \$f || echo \"patch skip: \$f\"); done; true" || true
           adb -s 127.0.0.1:5555 shell "grep -E 'ro.product.brand|ro.product.model|ro.build.fingerprint' /system/build.prop | head -5" || true
-          # 重启容器让 props 生效（adb 命令全部带硬超时，boot 失败自动重建裸容器兜底）
+          # 重启容器让 props 生效（boot 失败 → 清空 /data 卷重建裸容器，5 分钟预算，
+          # 整个 job 必须在 runner 46 分钟死亡线之前跑完）
           docker restart lingxi
           sleep 10
           adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
           BOOT_OK=0
-          for i in $(seq 1 90); do
-            if [ "$(timeout 10 adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+          for i in $(seq 1 60); do
+            if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
               echo "reboot completed after $((i*5))s"
               BOOT_OK=1
               break
@@ -163,8 +164,10 @@ jobs:
             sleep 5
           done
           if [ "$BOOT_OK" != "1" ]; then
-            echo "WARN: container failed to boot after spoof — rebuilding with clean image"
+            echo "WARN: spoofed container failed to boot — wiping /data volume and rebuilding clean"
             docker rm -f lingxi || true
+            rm -rf ~/redroid-data || true
+            mkdir -p ~/redroid-data
             docker run -itd --rm --privileged --network host \
               --memory=8g --memory-swap=8g --cpus=2 \
               -v ~/redroid-data:/data \
@@ -176,15 +179,21 @@ jobs:
               androidboot.redroid_gpu_mode=guest
             sleep 10
             adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
-            for i in $(seq 1 90); do
-              if [ "$(timeout 10 adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            for i in $(seq 1 60); do
+              if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
                 echo "fallback boot completed after $((i*5))s"
                 break
               fi
               sleep 5
             done
           fi
-          adb -s 127.0.0.1:5555 shell "getprop ro.product.model; getprop ro.build.fingerprint" || true
+          adb shell "getprop ro.product.model; getprop ro.build.fingerprint" || true
+          # 若走了 fallback 重建，/data 被清空，DNS/SELinux 设置需重打
+          adb shell setprop net.dns1 127.0.0.53 || true
+          adb shell setprop net.dns2 8.8.8.8 || true
+          adb shell ndc resolver setnetdns 1 "" 127.0.0.53 8.8.8.8 || true
+          adb shell settings put global private_dns_mode off || true
+          adb shell setenforce 0 || true
 
       - name: Download APK
         run: |
