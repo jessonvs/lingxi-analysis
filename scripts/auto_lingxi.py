@@ -114,7 +114,7 @@ def main():
             agree = find_node(nodes, text="同意", contains=True)
             if agree and agree["clickable"]:
                 # 先勾选"查阅并同意"复选框——不勾选直接点同意无效（redroid #3 教训）
-                cb = find_node(nodes, rid="cb_privacy_service") or find_node(nodes, rid="checkbox_temp") \
+                cb = find_node(nodes, rid="cb_privacy_service", contains=True) or find_node(nodes, rid="checkbox_temp", contains=True) \
                     or find_node(nodes, text="查阅并同意", contains=True)
                 if cb:
                     tap_node(cb)
@@ -142,7 +142,7 @@ def main():
             tap_node(visitor)
             time.sleep(4)
             continue
-        close_login = find_node(nodes, rid="login_close")
+        close_login = find_node(nodes, rid="login_close", contains=True)
         if close_login:
             tap_node(close_login)
             time.sleep(3)
@@ -150,9 +150,9 @@ def main():
         time.sleep(2)
 
     entry, nodes = wait_for(
-        lambda ns: find_node(ns, rid="full_screen_keypans_input")
+        lambda ns: find_node(ns, rid="full_screen_keypans_input", contains=True)
         or find_node(ns, text="请输入您要咨询的内容", contains=True)
-        or find_node(ns, rid="cmcc_digital_root"),
+        or find_node(ns, rid="cmcc_digital_root", contains=True),
         timeout=45,
     )
     if entry is None:
@@ -162,7 +162,7 @@ def main():
         nodes = dump_ui(out / "lingxi-page.xml")
         if close_popups(nodes):
             continue
-        input_node = find_node(nodes, rid="full_screen_keypans_input")
+        input_node = find_node(nodes, rid="full_screen_keypans_input", contains=True)
         if input_node is None:
             input_node = find_node(nodes, text="请输入您要咨询的内容", contains=True)
         if input_node:
@@ -178,7 +178,7 @@ def main():
     if send and send["clickable"]:
         tap_node(send)
     else:
-        input_node = find_node(nodes, rid="full_screen_keypans_input")
+        input_node = find_node(nodes, rid="full_screen_keypans_input", contains=True)
         if input_node:
             x1, y1, x2, y2 = input_node["bounds"]
             adb("shell", "input", "tap", str(min(1070, x2 + 120)), str((y1 + y2) // 2))
