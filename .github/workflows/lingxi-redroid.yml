@@ -90,10 +90,13 @@ jobs:
 
       - name: Fix container DNS
         run: |
-          # redroid host 网络下 Android 不继承宿主 DNS（redroid #6 政策页 ERR_TIMED_OUT）
-          adb -s 127.0.0.1:5555 shell setprop net.dns1 8.8.8.8 || true
-          adb -s 127.0.0.1:5555 shell setprop net.dns2 1.1.1.1 || true
-          adb -s 127.0.0.1:5555 shell ndc resolver setnetdns 1 "" 8.8.8.8 1.1.1.1 || true
+          # redroid host 网络下 Android 不继承宿主 DNS（redroid #6 政策页 ERR_TIMED_OUT）。
+          # 8.8.8.8 会返回被地理屏蔽的 IPv4 CDN（redroid #8 实测）；宿主 resolver (systemd-resolved
+          # stub 127.0.0.53) 返回 IPv6-only 地址（2409:8080::/32 中国移动 v6 网段，宿主实测可达），
+          # host 网络下容器共享 loopback，直接可用。
+          adb -s 127.0.0.1:5555 shell setprop net.dns1 127.0.0.53 || true
+          adb -s 127.0.0.1:5555 shell setprop net.dns2 8.8.8.8 || true
+          adb -s 127.0.0.1:5555 shell ndc resolver setnetdns 1 "" 127.0.0.53 8.8.8.8 || true
           adb -s 127.0.0.1:5555 shell settings put global private_dns_mode off || true
           adb -s 127.0.0.1:5555 shell getprop net.dns1 || true
 
@@ -212,6 +215,13 @@ jobs:
         run: |
           [ -f flows.mitm ] || touch flows.mitm
           python scripts/export_flows.py flows.mitm analysis-run/flows.json
+
+      - name: Dump app prefs (diagnostic)
+        if: always()
+        run: |
+          # 找出隐私协议持久化 key，为预置协议状态（跳过首启流程）做准备
+          adb -s 127.0.0.1:5555 shell "ls -la /data/data/com.greenpoint.android.mc10086.activity/shared_prefs/ 2>/dev/null; cat /data/data/com.greenpoint.android.mc10086.activity/shared_prefs/*.xml 2>/dev/null" > analysis-run/prefs.txt 2>&1 || true
+          wc -c analysis-run/prefs.txt || true
 
       - name: Upload artifacts
         if: always()
