@@ -10,6 +10,12 @@ from pathlib import Path
 SERIAL = os.getenv("ADB_SERIAL", "")
 APP_PACKAGE = "com.greenpoint.android.mc10086.activity"
 START_ACTIVITY = "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity"
+# run #45：首页“AI尝鲜”和底部“点我~”都会强制跳登录页。首页入口包含登录拦截，
+# 直接拉起数字人 Activity 可绕开该拦截；activity 名来自 assets/easygo.json。
+DIGITAL_ACTIVITIES = (
+    "com.cmos.digitalperson.DigitalPersionActivityNew",
+    "com.cmos.digitalperson.DigitalTestActivity",
+)
 
 
 def adb(*args, check=True, timeout=90):
@@ -132,6 +138,14 @@ def restart_app():
     adb("shell", "am", "force-stop", APP_PACKAGE, check=False)
     time.sleep(1)
     start_app()
+
+
+def launch_digital_activity(activity):
+    component = f"{APP_PACKAGE}/{activity}"
+    output = adb("shell", "am", "start", "-W", "-n", component, check=False, timeout=40)
+    ok = "Error" not in output and "Exception" not in output and "not found" not in output
+    print(f"[auto] direct launch {component}: ok={ok} output={output.strip()[:500]!r}")
+    return ok
 
 
 def is_network_error(nodes):
@@ -357,6 +371,8 @@ def main():
     home_ready_rounds = 0
     ai_tab_taps = 0
     coordinate_taps = 0
+    login_redirect_seen = False
+    digital_launches = 0
     for attempt in range(36):
         if time.time() > deadline:
             break
@@ -477,7 +493,14 @@ def main():
             continue
         close_login = find_node(nodes, rid="login_close", contains=True)
         if close_login:
+            # run #45：两个 AI 入口都强制跳登录页。记录拦截，返回首页后改走
+            # 直接拉起数字人 Activity 的路径，不再重复点入口造成登录死循环。
+            login_redirect_seen = True
+            ai_tab_taps = 1
+            coordinate_taps = 2
+            home_ready_rounds = 0
             tap_node(close_login)
+            print("[auto] login redirect seen; will try direct digital-person activity")
             time.sleep(3)
             continue
         if close_popups(nodes):
@@ -490,6 +513,22 @@ def main():
             home_ready_rounds += 1
         else:
             home_ready_rounds = 0
+
+        # 5.0) run #46：入口被登录页拦截后，用 am start 直接拉起数字人 Activity，
+        # 绕过首页入口的登录校验。两个候选名来自 assets/easygo.json 与 Manifest。
+        if login_redirect_seen and home_ready_rounds >= 1 and digital_launches < len(DIGITAL_ACTIVITIES):
+            activity = DIGITAL_ACTIVITIES[digital_launches]
+            digital_launches += 1
+            if launch_digital_activity(activity):
+                probe, _ = wait_for(
+                    is_lingxi_page,
+                    timeout=15,
+                    interval=1,
+                    dump_path=out / f"digital-direct-{digital_launches}.xml",
+                )
+                if probe:
+                    break
+            continue
 
         # 5.1) AI 入口。未登录首页可能只暴露“移起AI”横幅，旧真机则是原生悬浮入口。
         entry = find_node(nodes, text="AI灵犀", contains=True)
