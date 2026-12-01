@@ -212,14 +212,8 @@ jobs:
         run: |
           adb -s 127.0.0.1:15555 uninstall com.greenpoint.android.mc10086.activity || true
           adb -s 127.0.0.1:15555 install app.apk
-          adb -s 127.0.0.1:15555 shell am start -W -n com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity || true
-          for i in $(seq 1 40); do
-            if [ -n "$(adb -s 127.0.0.1:15555 shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ]; then
-              echo "app process up after ~$((i*5))s"
-              break
-            fi
-            sleep 5
-          done
+          # 不在代理/CA 就绪前启动 App：首启会立刻把政策页交给 WebView Browser Tester，
+          # 未走代理的早期请求会失败并污染首启状态。统一由后面的 UI 阶段启动。
           # redroid 的 installd 无法创建 App 数据目录（/data/data 链接缺失）→ 手动创建（#8-#38 持久化根因）
           APP_UID=$(adb -s 127.0.0.1:15555 shell "dumpsys package com.greenpoint.android.mc10086.activity" | grep -oE "userId=[0-9]+" | head -1 | cut -d= -f2 | tr -d '\r')
           echo "app uid: $APP_UID"
@@ -285,9 +279,51 @@ jobs:
         run: |
           mkdir -p analysis-run
           touch flows.mitm
-          nohup mitmdump -q --listen-host 0.0.0.0 --listen-port 8080 --set ssl_insecure=true -w flows.mitm > mitmproxy.log 2>&1 &
+          # flow_detail=2 会记录 TLS/CONNECT 失败；run #40 的 -q 把 WebView 失败原因全吞了。
+          nohup mitmdump --listen-host 0.0.0.0 --listen-port 8080 --set ssl_insecure=true --set flow_detail=2 -w flows.mitm > mitmproxy.log 2>&1 &
           echo $! > mitmproxy.pid
           sleep 2
+
+      - name: Trust mitmproxy CA for WebView
+        run: |
+          # WebView Browser Tester 是独立系统进程，必须在它启动前信任 MITM CA。
+          CERT="$HOME/.mitmproxy/mitmproxy-ca-cert.cer"
+          test -s "$CERT" || { echo "FATAL: mitmproxy CA missing"; exit 1; }
+          HASH=$(openssl x509 -in "$CERT" -subject_hash_old -noout)
+          echo "installing CA as $HASH.0"
+          adb -s 127.0.0.1:15555 push "$CERT" "/data/local/tmp/$HASH.0"
+          # 用户 CA 库（Chrome/WebView 会读取）
+          adb -s 127.0.0.1:15555 shell "mkdir -p /data/misc/user/0/cacerts-added; cp /data/local/tmp/$HASH.0 /data/misc/user/0/cacerts-added/$HASH.0; chown 1000:1000 /data/misc/user/0/cacerts-added/$HASH.0; chmod 644 /data/misc/user/0/cacerts-added/$HASH.0; chcon u:object_r:system_security_file:s0 /data/misc/user/0/cacerts-added/$HASH.0" || true
+          # 系统 CA 库（redroid 根镜像通常可 remount；失败不阻塞，用户库仍生效）
+          adb -s 127.0.0.1:15555 shell "mount -o rw,remount /system; cp /data/local/tmp/$HASH.0 /system/etc/security/cacerts/$HASH.0; chown 0:0 /system/etc/security/cacerts/$HASH.0; chmod 644 /system/etc/security/cacerts/$HASH.0; chcon u:object_r:system_file:s0 /system/etc/security/cacerts/$HASH.0; mount -o ro,remount /system" || true
+          adb -s 127.0.0.1:15555 shell "am force-stop org.chromium.webview_shell; am force-stop com.android.webview" || true
+          adb -s 127.0.0.1:15555 shell "ls -lZ /data/misc/user/0/cacerts-added/$HASH.0 /system/etc/security/cacerts/$HASH.0 2>/dev/null" > analysis-run/ca-install.txt 2>&1 || true
+
+      - name: Probe policy page through proxy
+        run: |
+          mkdir -p analysis-run
+          POLICY_URL="https://h.app.coc.10086.cn/cmcc-app/privacyPolicy/childrenPrivacyPolicy.html"
+          # 宿主经 mitmproxy 验证上游和证书，和 Android WebView 链路分开取证。
+          set +e
+          curl -sS --max-time 30 --proxy http://127.0.0.1:8080 \
+            --cacert "$HOME/.mitmproxy/mitmproxy-ca-cert.pem" \
+            -o /tmp/childrenPrivacyPolicy.html \
+            -w "host proxy status=%{http_code} time=%{time_total}s\n" "$POLICY_URL" \
+            > analysis-run/policy-probe-host.txt 2>&1
+          echo "curl rc=$?" >> analysis-run/policy-probe-host.txt
+          grep -o '<title>[^<]*' /tmp/childrenPrivacyPolicy.html >> analysis-run/policy-probe-host.txt 2>/dev/null || true
+          # Android 侧单独打开政策页，给足 25 秒；这一步用于判断系统浏览器是否真正走代理。
+          adb -s 127.0.0.1:15555 shell settings put global http_proxy 172.17.0.1:8080 || true
+          adb -s 127.0.0.1:15555 shell am force-stop org.chromium.webview_shell || true
+          adb -s 127.0.0.1:15555 shell am start -W -a android.intent.action.VIEW -d "$POLICY_URL" || true
+          sleep 25
+          adb -s 127.0.0.1:15555 exec-out screencap -p > analysis-run/policy-probe.png || true
+          adb -s 127.0.0.1:15555 shell uiautomator dump /sdcard/policy-probe.xml >/dev/null 2>&1 || true
+          adb -s 127.0.0.1:15555 pull /sdcard/policy-probe.xml analysis-run/policy-probe.xml >/dev/null 2>&1 || true
+          adb -s 127.0.0.1:15555 logcat -d > analysis-run/policy-probe-logcat.txt || true
+          adb -s 127.0.0.1:15555 shell input keyevent 4 || true
+          adb -s 127.0.0.1:15555 shell am force-stop org.chromium.webview_shell || true
+          true
 
       - name: Run UI automation and Frida hooks
         run: |
