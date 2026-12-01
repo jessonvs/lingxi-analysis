@@ -23,8 +23,19 @@ def adb(*args, check=True, timeout=90):
 
 def dump_ui(path):
     # uiautomator dump 在 redroid 上可能挂死，必须带超时（runner 被饿死教训 #20）
-    adb("shell", "uiautomator", "dump", "/sdcard/window.xml", check=False, timeout=45)
-    adb("pull", "/sdcard/window.xml", str(path), check=False, timeout=45)
+    r_dump = subprocess.run(
+        ["adb", "shell", "uiautomator", "dump", "/sdcard/window.xml"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", timeout=45)
+    r_pull = subprocess.run(
+        ["adb", "pull", "/sdcard/window.xml", str(path)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", timeout=45)
+    if not path.exists():
+        # 失败诊断落盘（uiautomator dump 静默失败排查，run #34 教训）
+        diag = path.parent / "dump-diag.txt"
+        with open(diag, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%H:%M:%S')}] dump rc={r_dump.returncode} out={r_dump.stdout.strip()[:120]!r} err={r_dump.stderr.strip()[:160]!r} | pull rc={r_pull.returncode} err={r_pull.stderr.strip()[:120]!r}\n")
     if not path.exists():
         return []
     try:
