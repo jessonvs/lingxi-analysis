@@ -8,6 +8,8 @@ from pathlib import Path
 
 
 SERIAL = os.getenv("ADB_SERIAL", "")
+APP_PACKAGE = "com.greenpoint.android.mc10086.activity"
+START_ACTIVITY = "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity"
 
 
 def adb(*args, check=True, timeout=90):
@@ -94,11 +96,12 @@ def find_node(nodes, *, text=None, desc=None, rid=None, contains=False):
     return None
 
 
-def wait_for(predicate, timeout=60, interval=1):
+def wait_for(predicate, timeout=60, interval=1, dump_path=None):
     deadline = time.time() + timeout
     last_nodes = []
+    dump_path = dump_path or Path("analysis-run/window.xml")
     while time.time() < deadline:
-        last_nodes = dump_ui(Path("analysis-run/window.xml"))
+        last_nodes = dump_ui(dump_path)
         node = predicate(last_nodes)
         if node:
             return node, last_nodes
@@ -107,11 +110,134 @@ def wait_for(predicate, timeout=60, interval=1):
 
 
 def current_activity():
-    output = adb("shell", "dumpsys", "activity", "activities", check=False)
-    for line in output.splitlines():
-        if "mResumedActivity" in line:
-            return line.strip()
+    # Android 13/redroid 的字段名并不固定：activities 视图常见 topResumedActivity，
+    # 多显示器场景可能是 mResumedActivityDisplay，旧版本才是 mResumedActivity。
+    for dumpsys_args in (
+        ("shell", "dumpsys", "activity", "activities"),
+        ("shell", "dumpsys", "activity", "top"),
+    ):
+        output = adb(*dumpsys_args, check=False, timeout=20)
+        for key in ("topResumedActivity", "mResumedActivityDisplay", "mResumedActivity"):
+            for line in output.splitlines():
+                if key in line:
+                    return line.strip()
     return "unknown"
+
+
+def start_app():
+    adb("shell", "am", "start", "-W", "-n", START_ACTIVITY, check=False)
+
+
+def restart_app():
+    adb("shell", "am", "force-stop", APP_PACKAGE, check=False)
+    time.sleep(1)
+    start_app()
+
+
+def is_network_error(nodes):
+    return bool(
+        find_node(nodes, text="网络异常", contains=True)
+        or find_node(nodes, desc="网络异常", contains=True)
+    )
+
+
+def device_epoch():
+    output = adb("shell", "date", "+%s", check=False, timeout=10).strip()
+    try:
+        return float(output)
+    except ValueError:
+        return 0.0
+
+
+def webview_error_seen(after_epoch=0.0):
+    # run #43 的 UIAutomator 只导出原生壳节点，WebView 里的“网络异常”文本不可见；
+    # Chromium 会把失败页写入 logcat。只认当前 App 进程、且晚于本次启动/重启的
+    # chrome-error，避免上一轮错误页在重启后造成误判。
+    pid = adb("shell", "pidof", APP_PACKAGE, check=False, timeout=10).strip().split()
+    if not pid:
+        return False
+    pid = pid[0]
+    output = adb("shell", "logcat", "-d", "-v", "epoch", check=False, timeout=20)
+    for line in output.splitlines():
+        if f" {pid} " not in line or "chrome-error://chromewebdata" not in line:
+            continue
+        try:
+            if float(line.split()[0]) > after_epoch:
+                return True
+        except (ValueError, IndexError):
+            continue
+    return False
+
+
+def network_reload_coordinate(nodes):
+    # 错误页的“重新加载”按钮固定在内容区垂直中心偏下；用 UI 节点推断内容区尺寸，
+    # 不把 1280 物理高度与 1184 内容高度混用。
+    screen_width = max((node["bounds"][2] for node in nodes), default=720)
+    home = find_node(nodes, desc="首页", contains=True) or find_node(nodes, text="首页", contains=True)
+    content_height = home["bounds"][3] if home else max((node["bounds"][3] for node in nodes), default=1184)
+    center_x = screen_width // 2
+    center_y = int(content_height * 0.56)
+    half_w, half_h = 90, 36
+    return {
+        "text": "重新加载-coordinate-fallback",
+        "desc": "",
+        "rid": "",
+        "class": "",
+        "clickable": True,
+        "checked": False,
+        "enabled": True,
+        "bounds": (center_x - half_w, center_y - half_h, center_x + half_w, center_y + half_h),
+    }
+
+
+def is_lingxi_page(nodes):
+    return bool(
+        find_node(nodes, rid="full_screen_keypans_input", contains=True)
+        or find_node(nodes, text="请输入您要咨询的内容", contains=True)
+        or find_node(nodes, rid="cmcc_digital_root", contains=True)
+    )
+
+
+def is_home_ready(nodes):
+    # 原生壳节点在首页 loading 和网络错误页都会出现，因此必须同时排除错误页，
+    # 并确认搜索框与“首页”底栏都已挂载。
+    if is_network_error(nodes):
+        return False
+    has_search = bool(
+        find_node(nodes, desc="搜索输入框", contains=True)
+        or find_node(nodes, rid="view_search_container", contains=True)
+    )
+    has_home = bool(
+        find_node(nodes, desc="首页", contains=True)
+        or find_node(nodes, text="首页", contains=True)
+    )
+    return has_search and has_home
+
+
+def ai_entry_coordinate(nodes):
+    """真机首页的 AI灵犀是原生悬浮按钮，常不进入 UIAutomator 树。
+
+    用底栏“首页”节点反推位置：按钮中心位于底栏上方约 48px，避免把
+    720x1280 的物理分辨率与 720x1184 的内容区域混用。返回与节点相同的结构。
+    """
+    home = find_node(nodes, desc="首页", contains=True) or find_node(nodes, text="首页", contains=True)
+    if home is None:
+        return None
+    x1, y1, x2, y2 = home["bounds"]
+    screen_width = max((node["bounds"][2] for node in nodes), default=x2)
+    center_x = screen_width // 2
+    nav_top = y1
+    half = 44
+    return {
+        "text": "",
+        "desc": "AI灵犀-coordinate-fallback",
+        "rid": "",
+        "class": "",
+        "clickable": True,
+        "checked": False,
+        "enabled": True,
+        "bounds": (center_x - half, nav_top - 96, center_x + half, nav_top),
+    }
 
 
 def screencap(path):
@@ -162,9 +288,22 @@ def main():
     parser.add_argument("--text", required=True)
     parser.add_argument("--out", default="analysis-run")
     parser.add_argument("--agree-privacy", default="false")
+    parser.add_argument("--proxy-log", default="mitmproxy.log")
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    proxy_log = Path(args.proxy_log)
+    proxy_log_offset = proxy_log.stat().st_size if proxy_log.exists() else 0
+
+    def home_requested_since_start():
+        if not proxy_log.exists():
+            return False
+        try:
+            with proxy_log.open("rb") as f:
+                f.seek(proxy_log_offset)
+                return b"home.html" in f.read()
+        except OSError:
+            return False
 
     # 设备就绪等待：fallback 容器可能刚 boot 完，adb/uiautomator 需要几秒稳定（run #32 教训）
     for _ in range(36):
@@ -172,16 +311,20 @@ def main():
             break
         time.sleep(5)
     # 设备可能还在恢复连接，首两条宽容（失败由后续状态机重试覆盖，run #31 教训）
-    adb("shell", "am", "force-stop", "com.greenpoint.android.mc10086.activity", check=False)
+    error_cutoff = device_epoch()
+    adb("shell", "am", "force-stop", APP_PACKAGE, check=False)
     # monkey 在 redroid 上注入受限（SYS_KEYS 警告后以非零码退出，App 根本不启动），改用 am start 直拉启动页
-    adb("shell", "am", "start", "-W", "-n",
-        "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity", check=False)
+    start_app()
     time.sleep(8)
 
     deadline = time.time() + 600  # 10 分钟总预算，防止 runner 被饿死（#20 教训）
     webview_seen_at = None
     webview_round = 0
-    for attempt in range(24):
+    network_reloads = 0
+    network_restarts = 0
+    home_ready_rounds = 0
+    coordinate_taps = 0
+    for attempt in range(36):
         if time.time() > deadline:
             break
         dump_name = "startup.xml" if attempt < 4 else "before-lingxi.xml"
@@ -243,13 +386,42 @@ def main():
             continue
 
         # 3) App 进程死亡：复活（同意后 App 会主动退出，等政策 webview 处理完）
-        alive = adb("shell", "pidof", "com.greenpoint.android.mc10086.activity", check=False).strip()
+        alive = adb("shell", "pidof", APP_PACKAGE, check=False).strip()
         if not alive:
-            adb("shell", "am", "start", "-W", "-n",
-                "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity",
-                check=False)
+            error_cutoff = device_epoch()
+            start_app()
+            home_ready_rounds = 0
+            coordinate_taps = 0
             time.sleep(4)
             continue
+
+        # 3.5) run #43：oauth/ordertoken 的宿主 DNS 瞬时失败后，首页 H5 会进入
+        # “网络异常，请稍后重试”，且不会自动重试。先点重新加载；仍失败则仅重启
+        # 一次 App，避免在错误页上耗尽全部 10 分钟预算。
+        proxy_home_seen = home_requested_since_start()
+        if is_network_error(nodes) or (not proxy_home_seen and webview_error_seen(error_cutoff)):
+            reload_node = (
+                find_node(nodes, text="重新加载", contains=True)
+                or find_node(nodes, desc="重新加载", contains=True)
+                or network_reload_coordinate(nodes)
+            )
+            if reload_node and network_reloads < 2:
+                tap_node(reload_node)
+                network_reloads += 1
+                print(f"[auto] home network error, reload {network_reloads}/2")
+                time.sleep(6)
+                continue
+            if network_restarts < 1:
+                error_cutoff = device_epoch()
+                restart_app()
+                network_restarts += 1
+                network_reloads = 0
+                home_ready_rounds = 0
+                coordinate_taps = 0
+                print("[auto] home network error, restarted app once")
+                time.sleep(8)
+                continue
+            raise RuntimeError("首页持续网络异常，重新加载与 App 重启均未恢复")
 
         # 4) 先清理遮挡首页的权限框 / 登录框，再寻找 AI 入口。
         #    run #42 的 clipboard 弹窗会在 AI 入口判断之前一直阻塞状态机。
@@ -276,7 +448,13 @@ def main():
         if close_popups(nodes):
             continue
 
-        # 5) AI 入口。未登录首页可能只暴露“移起AI”横幅，旧真机则是原生悬浮入口。
+        # 5) 首页就绪后连续观察几轮，再使用原生悬浮按钮坐标兜底。
+        if is_home_ready(nodes) and proxy_home_seen:
+            home_ready_rounds += 1
+        else:
+            home_ready_rounds = 0
+
+        # 5.1) AI 入口。未登录首页可能只暴露“移起AI”横幅，旧真机则是原生悬浮入口。
         entry = find_node(nodes, text="AI灵犀", contains=True)
         if entry is None:
             entry = find_node(nodes, desc="AI灵犀", contains=True)
@@ -291,13 +469,27 @@ def main():
             tap_node(entry)
             time.sleep(4)
             break
+
+        # 5.2) UIAutomator 常常只导出原生壳节点，看不到 WebView/悬浮按钮。
+        # 首页稳定 3 轮后点底栏正上方；点后立即验证聊天页，未打开则继续观察，
+        # 不把一次坐标 miss 当成终态。
+        if home_ready_rounds >= 3 and coordinate_taps < 2:
+            entry = ai_entry_coordinate(nodes)
+            if entry:
+                print(f"[auto] AI coordinate fallback tap {coordinate_taps + 1}/2: {entry['bounds']}")
+                tap_node(entry)
+                coordinate_taps += 1
+                time.sleep(4)
+                probe_nodes = dump_ui(out / "lingxi-coordinate-probe.xml")
+                if is_lingxi_page(probe_nodes):
+                    break
+                continue
         time.sleep(2)
 
     entry, nodes = wait_for(
-        lambda ns: find_node(ns, rid="full_screen_keypans_input", contains=True)
-        or find_node(ns, text="请输入您要咨询的内容", contains=True)
-        or find_node(ns, rid="cmcc_digital_root", contains=True),
+        is_lingxi_page,
         timeout=45,
+        dump_path=out / "lingxi-wait.xml",
     )
     if entry is None:
         raise RuntimeError("AI 灵犀页面未打开，请查看 before-lingxi.xml")
