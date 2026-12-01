@@ -180,7 +180,7 @@ jobs:
           sleep 10
           adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
           BOOT_OK=0
-          for i in $(seq 1 60); do
+          for i in $(seq 1 36); do
             if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
               echo "boot completed after $((i*5))s"
               BOOT_OK=1
@@ -190,10 +190,13 @@ jobs:
           done
           if [ "$BOOT_OK" != "1" ]; then
             docker logs --tail 1500 lingxi > analysis-run/docker-boot-fail.log 2>&1 || true
-            echo "WARN: spoofed image failed to boot — falling back to clean image"
+            echo "WARN: spoofed image failed to boot — wiping /data and falling back to clean image"
             docker rm -f lingxi || true
+            sudo rm -rf ~/redroid-data || true
+            mkdir -p ~/redroid-data
             docker run -itd --rm --privileged --network host \
               --memory=8g --memory-swap=8g --cpus=2 \
+              --log-driver json-file --log-opt max-size=20m --log-opt max-file=2 \
               -v ~/redroid-data:/data \
               --name lingxi \
               redroid/redroid:13.0.0-latest \
@@ -203,7 +206,7 @@ jobs:
               androidboot.redroid_gpu_mode=guest
             sleep 10
             adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
-            for i in $(seq 1 60); do
+            for i in $(seq 1 36); do
               if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
                 echo "fallback boot completed after $((i*5))s"
                 break
