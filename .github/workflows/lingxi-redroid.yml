@@ -174,6 +174,10 @@ jobs:
             androidboot.redroid_gpu_mode=guest
           sleep 10
           adb connect 127.0.0.1:15555 >/dev/null 2>&1 || true
+          # bridge 模式下 adbd 默认 shell 用户，提权到 root（mkdir /data/user/0 需要，run #39 实测）
+          adb root >/dev/null 2>&1 || true
+          sleep 3
+          adb connect 127.0.0.1:15555 >/dev/null 2>&1 || true
           BOOT_OK=0
           for i in $(seq 1 72); do
             if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
@@ -220,11 +224,12 @@ jobs:
           APP_UID=$(adb -s 127.0.0.1:15555 shell "dumpsys package com.greenpoint.android.mc10086.activity" | grep -oE "userId=[0-9]+" | head -1 | cut -d= -f2 | tr -d '\r')
           echo "app uid: $APP_UID"
           if [ -n "$APP_UID" ]; then
-            adb -s 127.0.0.1:15555 shell "mkdir -p /data/user/0/com.greenpoint.android.mc10086.activity/shared_prefs /data/user/0/com.greenpoint.android.mc10086.activity/files /data/user/0/com.greenpoint.android.mc10086.activity/cache /data/user/0/com.greenpoint.android.mc10086.activity/databases /data/user/0/com.greenpoint.android.mc10086.activity/code_cache"
-            adb -s 127.0.0.1:15555 shell "chown -R $APP_UID:$APP_UID /data/user/0/com.greenpoint.android.mc10086.activity"
-            adb -s 127.0.0.1:15555 shell "chmod 771 /data/user/0/com.greenpoint.android.mc10086.activity"
-            adb -s 127.0.0.1:15555 shell "ls -la /data/user/0/com.greenpoint.android.mc10086.activity/" | head -8
+            adb -s 127.0.0.1:15555 shell "mkdir -p /data/user/0/com.greenpoint.android.mc10086.activity/shared_prefs /data/user/0/com.greenpoint.android.mc10086.activity/files /data/user/0/com.greenpoint.android.mc10086.activity/cache /data/user/0/com.greenpoint.android.mc10086.activity/databases /data/user/0/com.greenpoint.android.mc10086.activity/code_cache" || true
+            adb -s 127.0.0.1:15555 shell "chown -R $APP_UID:$APP_UID /data/user/0/com.greenpoint.android.mc10086.activity" || true
+            adb -s 127.0.0.1:15555 shell "chmod 771 /data/user/0/com.greenpoint.android.mc10086.activity" || true
+            adb -s 127.0.0.1:15555 shell "ls -la /data/user/0/com.greenpoint.android.mc10086.activity/" | head -8 || true
           fi
+          true
 
 
       - name: Checkpoint upload (pre-UI state)
