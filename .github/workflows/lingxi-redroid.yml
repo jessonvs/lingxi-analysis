@@ -69,7 +69,7 @@ jobs:
       - name: Start redroid
         run: |
           mkdir -p ~/redroid-data
-          docker run -itd --rm --privileged --network bridge -p 5555:5555 \
+          docker run -itd --rm --privileged --network bridge -p 15555:5555 \
             --memory=8g --memory-swap=8g --cpus=2 \
             --log-driver json-file --log-opt max-size=20m --log-opt max-file=2 \
             -v ~/redroid-data:/data \
@@ -81,33 +81,33 @@ jobs:
             androidboot.redroid_gpu_mode=guest
           # 等 adb 端点出现并连接
           for i in $(seq 1 60); do
-            adb connect 127.0.0.1:5555 >/dev/null 2>&1 && adb devices | grep -q "5555" && break
+            adb connect 127.0.0.1:15555 >/dev/null 2>&1 && adb devices | grep -q "5555" && break
             sleep 5
           done
           adb devices
           # 等 boot 完成
           for i in $(seq 1 120); do
-            if [ "$(adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            if [ "$(adb -s 127.0.0.1:15555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
               echo "redroid boot completed after $((i*5))s"
               break
             fi
             sleep 5
           done
-          adb -s 127.0.0.1:5555 shell getprop ro.build.version.release || true
+          adb -s 127.0.0.1:15555 shell getprop ro.build.version.release || true
           # SELinux permissive：排除 dontaudit 干扰诊断，也给 carrier App 宽松运行环境
-          adb -s 127.0.0.1:5555 shell setenforce 0 || true
-          adb -s 127.0.0.1:5555 shell getenforce || true
+          adb -s 127.0.0.1:15555 shell setenforce 0 || true
+          adb -s 127.0.0.1:15555 shell getenforce || true
 
       - name: Fix container DNS
         run: |
           # bridge 实验模式：Android 不继承宿主 DNS，直接给 8.8.8.8。
           # App 流量走代理（172.17.0.1:8080）时由宿主侧解析（宿主可走 IPv6 通路）；
           # 政策页等 webview 流量若不走代理会撞 IPv4 地理屏蔽——本 run 用于验证熔断与网络模式的关系。
-          adb -s 127.0.0.1:5555 shell setprop net.dns1 8.8.8.8 || true
-          adb -s 127.0.0.1:5555 shell setprop net.dns2 8.8.8.8 || true
-          adb -s 127.0.0.1:5555 shell ndc resolver setnetdns 1 "" 8.8.8.8 1.1.1.1 || true
-          adb -s 127.0.0.1:5555 shell settings put global private_dns_mode off || true
-          adb -s 127.0.0.1:5555 shell getprop net.dns1 || true
+          adb -s 127.0.0.1:15555 shell setprop net.dns1 8.8.8.8 || true
+          adb -s 127.0.0.1:15555 shell setprop net.dns2 8.8.8.8 || true
+          adb -s 127.0.0.1:15555 shell ndc resolver setnetdns 1 "" 8.8.8.8 1.1.1.1 || true
+          adb -s 127.0.0.1:15555 shell settings put global private_dns_mode off || true
+          adb -s 127.0.0.1:15555 shell getprop net.dns1 || true
 
       - name: Network diagnostics
         run: |
@@ -117,20 +117,20 @@ jobs:
             getent hosts h.app.coc.10086.cn || echo "host DNS FAIL"
             curl -sS -o /dev/null -w "host curl status=%{http_code} time=%{time_total}s\n" --max-time 15 https://h.app.coc.10086.cn/ || echo "host curl FAIL"
             echo "=== android side ==="
-            adb -s 127.0.0.1:5555 shell getprop net.dns1 || true
-            adb -s 127.0.0.1:5555 shell ping -c 2 -W 3 h.app.coc.10086.cn || echo "ping domain FAIL"
+            adb -s 127.0.0.1:15555 shell getprop net.dns1 || true
+            adb -s 127.0.0.1:15555 shell ping -c 2 -W 3 h.app.coc.10086.cn || echo "ping domain FAIL"
             echo "=== android resolve via host stub ==="
-            adb -s 127.0.0.1:5555 shell getprop net.dns1 net.dns2 || true
+            adb -s 127.0.0.1:15555 shell getprop net.dns1 net.dns2 || true
           } | tee analysis-run/network-diag.txt
 
       - name: Dump app data layout (diagnostic)
         if: always()
         run: |
           # SELinux 是 Disabled，数据目录仍不存在 → 查包管理器/进程/挂载三个视角
-          adb -s 127.0.0.1:5555 root || true
+          adb -s 127.0.0.1:15555 root || true
           sleep 2
-          adb -s 127.0.0.1:5555 shell "id; echo '--- pm sanity ---'; pm list packages 2>&1 | wc -l; pm list packages -3 2>&1 | head -10; echo '--- pm view ---'; pm list packages 2>/dev/null | grep -i green; pm path com.greenpoint.android.mc10086.activity 2>&1; echo '--- process view ---'; ps -A -o PID,USER,NAME 2>/dev/null | grep -i greenpoint; echo '--- data dirs ---'; ls /data/user/0/ 2>&1 | grep -iE 'green|cmcc' ; ls /data/user/0/ 2>&1 | wc -l; echo '--- mounts ---'; mount 2>/dev/null | grep -E '/data' | head -5" > analysis-run/appdata.txt 2>&1 || true
-          adb -s 127.0.0.1:5555 shell "for f in /data/user/0/com.greenpoint.android.mc10086.activity/shared_prefs/*.xml /data/user/0/com.greenpoint.android.mc10086.activity/files/*; do echo \"===== \$f\"; head -c 2000 \"\$f\" 2>/dev/null; echo; done" > analysis-run/appdata-files.txt 2>&1 || true
+          adb -s 127.0.0.1:15555 shell "id; echo '--- pm sanity ---'; pm list packages 2>&1 | wc -l; pm list packages -3 2>&1 | head -10; echo '--- pm view ---'; pm list packages 2>/dev/null | grep -i green; pm path com.greenpoint.android.mc10086.activity 2>&1; echo '--- process view ---'; ps -A -o PID,USER,NAME 2>/dev/null | grep -i greenpoint; echo '--- data dirs ---'; ls /data/user/0/ 2>&1 | grep -iE 'green|cmcc' ; ls /data/user/0/ 2>&1 | wc -l; echo '--- mounts ---'; mount 2>/dev/null | grep -E '/data' | head -5" > analysis-run/appdata.txt 2>&1 || true
+          adb -s 127.0.0.1:15555 shell "for f in /data/user/0/com.greenpoint.android.mc10086.activity/shared_prefs/*.xml /data/user/0/com.greenpoint.android.mc10086.activity/files/*; do echo \"===== \$f\"; head -c 2000 \"\$f\" 2>/dev/null; echo; done" > analysis-run/appdata-files.txt 2>&1 || true
           wc -c analysis-run/appdata.txt analysis-run/appdata-files.txt || true
 
       - name: Boot container (optional spoof)
@@ -162,7 +162,7 @@ jobs:
             } > spoof/Dockerfile
             docker build -t redroid-spoofed ./spoof && IMAGE=redroid-spoofed
           fi
-          docker run -itd --rm --privileged --network bridge -p 5555:5555 \
+          docker run -itd --rm --privileged --network bridge -p 15555:5555 \
             --memory=8g --memory-swap=8g --cpus=2 \
             --log-driver json-file --log-opt max-size=20m --log-opt max-file=2 \
             -v ~/redroid-data:/data \
@@ -173,7 +173,7 @@ jobs:
             androidboot.redroid_dpi=320 \
             androidboot.redroid_gpu_mode=guest
           sleep 10
-          adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+          adb connect 127.0.0.1:15555 >/dev/null 2>&1 || true
           BOOT_OK=0
           for i in $(seq 1 72); do
             if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
@@ -201,11 +201,11 @@ jobs:
 
       - name: Install APK
         run: |
-          adb -s 127.0.0.1:5555 uninstall com.greenpoint.android.mc10086.activity || true
-          adb -s 127.0.0.1:5555 install app.apk
-          adb -s 127.0.0.1:5555 shell am start -W -n com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity || true
+          adb -s 127.0.0.1:15555 uninstall com.greenpoint.android.mc10086.activity || true
+          adb -s 127.0.0.1:15555 install app.apk
+          adb -s 127.0.0.1:15555 shell am start -W -n com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity || true
           for i in $(seq 1 40); do
-            if [ -n "$(adb -s 127.0.0.1:5555 shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ]; then
+            if [ -n "$(adb -s 127.0.0.1:15555 shell pidof com.greenpoint.android.mc10086.activity 2>/dev/null | tr -d '\r')" ]; then
               echo "app process up after ~$((i*5))s"
               break
             fi
@@ -229,23 +229,23 @@ jobs:
           FRIDA_VERSION="${{ inputs.frida_version }}"
           curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-arm64.xz" -o frida-server.xz
           unxz -f frida-server.xz
-          adb -s 127.0.0.1:5555 push frida-server /data/local/tmp/frida-server
-          adb -s 127.0.0.1:5555 shell chmod 755 /data/local/tmp/frida-server
-          adb -s 127.0.0.1:5555 shell "nohup /data/local/tmp/frida-server -D </dev/null >/data/local/tmp/frida-server.log 2>&1 &"
+          adb -s 127.0.0.1:15555 push frida-server /data/local/tmp/frida-server
+          adb -s 127.0.0.1:15555 shell chmod 755 /data/local/tmp/frida-server
+          adb -s 127.0.0.1:15555 shell "nohup /data/local/tmp/frida-server -D </dev/null >/data/local/tmp/frida-server.log 2>&1 &"
           mkdir -p "$HOME/.cache/frida"
           curl -fL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-gadget-${FRIDA_VERSION}-android-arm64.so.xz" -o frida-gadget.xz
           unxz -f frida-gadget.xz
           mv frida-gadget "$HOME/.cache/frida/gadget-android-arm64.so"
           for i in $(seq 1 30); do
-            if [ -n "$(adb -s 127.0.0.1:5555 shell pidof frida-server 2>/dev/null | tr -d '\r')" ]; then
-              if timeout 10 frida-ps -D 127.0.0.1:5555 >/dev/null 2>&1; then
+            if [ -n "$(adb -s 127.0.0.1:15555 shell pidof frida-server 2>/dev/null | tr -d '\r')" ]; then
+              if timeout 10 frida-ps -D 127.0.0.1:15555 >/dev/null 2>&1; then
                 echo "frida-server is alive"
                 exit 0
               fi
             fi
             sleep 1
           done
-          adb -s 127.0.0.1:5555 shell cat /data/local/tmp/frida-server.log || true
+          adb -s 127.0.0.1:15555 shell cat /data/local/tmp/frida-server.log || true
           exit 1
 
       - name: TLS legacy renegotiation compat
@@ -274,37 +274,37 @@ jobs:
       - name: Run UI automation and Frida hooks
         run: |
           # 容器重建后 adb 缓存旧连接，强制重连 + 可达性重试（run #30/#31 教训）
-          adb disconnect 127.0.0.1:5555 >/dev/null 2>&1 || true
-          adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+          adb disconnect 127.0.0.1:15555 >/dev/null 2>&1 || true
+          adb connect 127.0.0.1:15555 >/dev/null 2>&1 || true
           DEVICE_OK=0
           for i in $(seq 1 36); do
-            if timeout 5 adb -s 127.0.0.1:5555 shell echo ok >/dev/null 2>&1; then
+            if timeout 5 adb -s 127.0.0.1:15555 shell echo ok >/dev/null 2>&1; then
               echo "device reachable (attempt $i)"
               DEVICE_OK=1
               break
             fi
-            adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+            adb connect 127.0.0.1:15555 >/dev/null 2>&1 || true
             sleep 5
           done
           [ "$DEVICE_OK" = "1" ] || { echo "FATAL: device unreachable after retries"; exit 1; }
-          timeout 30 adb -s 127.0.0.1:5555 wait-for-device || true
+          timeout 30 adb -s 127.0.0.1:15555 wait-for-device || true
           # bridge 模式下从 docker0 网关访问宿主机 mitmproxy（监听 0.0.0.0:8080）
           # 注意：只设现代 http_proxy。legacy 三元组（global_http_proxy_host 等）会触发
           # App 的 MITM 检测自毁（redroid #10-#16 App 秒死/包消失的分水岭），禁止恢复。
-          adb -s 127.0.0.1:5555 shell settings put global http_proxy 172.17.0.1:8080 || true
+          adb -s 127.0.0.1:15555 shell settings put global http_proxy 172.17.0.1:8080 || true
           set +e
           rm -f analysis-run/frida-console.log
           echo "frida attach disabled (anti-frida self-kill on attach, see redroid #12)" > analysis-run/frida-console.log
-          python scripts/auto_lingxi.py \
+          ADB_SERIAL=127.0.0.1:15555 python scripts/auto_lingxi.py \
             --text "${{ inputs.message }}" \
             --out analysis-run \
             --agree-privacy "${{ inputs.agree_privacy }}"
           ui_status=$?
           echo "--- pm state at UI end ---" > analysis-run/pm-state.txt
-          adb -s 127.0.0.1:5555 shell "pm path com.greenpoint.android.mc10086.activity 2>&1; ls /data/user/0/ 2>/dev/null | grep -iE 'cmcc|green' || echo no-data-dir" >> analysis-run/pm-state.txt 2>&1 || true
-          adb -s 127.0.0.1:5555 shell settings put global http_proxy :0
-          adb -s 127.0.0.1:5555 logcat -d > analysis-run/logcat.txt || true
-          adb -s 127.0.0.1:5555 exec-out screencap -p > analysis-run/final.png || true
+          adb -s 127.0.0.1:15555 shell "pm path com.greenpoint.android.mc10086.activity 2>&1; ls /data/user/0/ 2>/dev/null | grep -iE 'cmcc|green' || echo no-data-dir" >> analysis-run/pm-state.txt 2>&1 || true
+          adb -s 127.0.0.1:15555 shell settings put global http_proxy :0
+          adb -s 127.0.0.1:15555 logcat -d > analysis-run/logcat.txt || true
+          adb -s 127.0.0.1:15555 exec-out screencap -p > analysis-run/final.png || true
           exit $ui_status
 
       - name: Stop capture proxy
@@ -323,7 +323,7 @@ jobs:
         if: always()
         run: |
           # 找出隐私协议持久化 key，为预置协议状态（跳过首启流程）做准备
-          adb -s 127.0.0.1:5555 shell "ls -la /data/data/com.greenpoint.android.mc10086.activity/shared_prefs/ 2>/dev/null; cat /data/data/com.greenpoint.android.mc10086.activity/shared_prefs/*.xml 2>/dev/null" > analysis-run/prefs.txt 2>&1 || true
+          adb -s 127.0.0.1:15555 shell "ls -la /data/data/com.greenpoint.android.mc10086.activity/shared_prefs/ 2>/dev/null; cat /data/data/com.greenpoint.android.mc10086.activity/shared_prefs/*.xml 2>/dev/null" > analysis-run/prefs.txt 2>&1 || true
           wc -c analysis-run/prefs.txt || true
 
       - name: Upload artifacts
