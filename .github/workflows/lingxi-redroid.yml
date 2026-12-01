@@ -160,6 +160,7 @@ jobs:
           EOF
           cat spoof/Dockerfile
           docker build -t redroid-spoofed ./spoof
+          adb disconnect 127.0.0.1:5555 >/dev/null 2>&1 || true
           docker run -itd --rm --privileged --network bridge -p 5555:5555 \
             --memory=8g --memory-swap=8g --cpus=2 \
             --log-driver json-file --log-opt max-size=20m --log-opt max-file=2 \
@@ -187,6 +188,7 @@ jobs:
             docker rm -f lingxi || true
             sudo rm -rf ~/redroid-data || true
             mkdir -p ~/redroid-data
+            adb disconnect 127.0.0.1:5555 >/dev/null 2>&1 || true
             docker run -itd --rm --privileged --network bridge -p 5555:5555 \
               --memory=8g --memory-swap=8g --cpus=2 \
               --log-driver json-file --log-opt max-size=20m --log-opt max-file=2 \
@@ -294,6 +296,11 @@ jobs:
 
       - name: Run UI automation and Frida hooks
         run: |
+          # 容器重建后 adb 缓存旧连接，强制重连（run #30 教训）
+          adb disconnect 127.0.0.1:5555 >/dev/null 2>&1 || true
+          adb connect 127.0.0.1:5555 || true
+          timeout 30 adb -s 127.0.0.1:5555 wait-for-device || true
+          adb -s 127.0.0.1:5555 shell getprop sys.boot_completed || true
           # bridge 模式下从 docker0 网关访问宿主机 mitmproxy（监听 0.0.0.0:8080）
           # 注意：只设现代 http_proxy。legacy 三元组（global_http_proxy_host 等）会触发
           # App 的 MITM 检测自毁（redroid #10-#16 App 秒死/包消失的分水岭），禁止恢复。
