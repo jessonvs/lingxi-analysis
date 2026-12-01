@@ -6,9 +6,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
+SERIAL = os.getenv("ADB_SERIAL", "")
+
+
 def adb(*args, check=True, timeout=90):
+    cmd = ["adb"] + (["-s", SERIAL] if SERIAL else []) + list(args)
     result = subprocess.run(
-        ["adb", *args],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
