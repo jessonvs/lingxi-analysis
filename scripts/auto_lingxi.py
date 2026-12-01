@@ -16,6 +16,7 @@ DIGITAL_ACTIVITIES = (
     "com.cmos.digitalperson.DigitalPersionActivityNew",
     "com.cmos.digitalperson.DigitalTestActivity",
 )
+LANGUAGE_POPUP_HANDLED = False
 
 
 def adb(*args, check=True, timeout=90):
@@ -299,18 +300,16 @@ def log_state(out, attempt, nodes):
 
 
 def close_popups(nodes):
-    # run #44：首页弹出“切换至英文版”自定义 WebView 弹窗，UIAutomator 只导出
-    # 原生按钮壳：iv_top_close + btn_cancel(不再提醒) + btn_confirm(立即切换)。
-    # 优先点“不再提醒”，避免后续每轮重启都重复出现。
-    if find_node(nodes, rid="iv_top_close", contains=True):
-        cancel = (
-            find_node(nodes, rid="btn_cancel", contains=True)
-            or find_node(nodes, rid="iv_top_close", contains=True)
-        )
-        if cancel:
-            tap_node(cancel)
-            print("[auto] language switch popup dismissed")
-            time.sleep(1.5)
+    global LANGUAGE_POPUP_HANDLED
+    # run #47：btn_cancel(不再提醒) 的 bounds=[40,1052][348,1138] 与底部
+    # “探索”标签重叠；反复点它会把首页切到探索页。改点弹窗右上角 X，且只处理一次。
+    if not LANGUAGE_POPUP_HANDLED and find_node(nodes, rid="iv_top_close", contains=True):
+        close = find_node(nodes, rid="iv_top_close", contains=True)
+        if close:
+            tap_node(close)
+            LANGUAGE_POPUP_HANDLED = True
+            print("[auto] language switch popup dismissed via top X")
+            time.sleep(2)
             return True
     for node in nodes:
         label = node["desc"] or node["text"]
