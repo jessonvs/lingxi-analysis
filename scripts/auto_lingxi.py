@@ -102,6 +102,11 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
+    # 设备就绪等待：fallback 容器可能刚 boot 完，adb/uiautomator 需要几秒稳定（run #32 教训）
+    for _ in range(36):
+        if adb("shell", "echo", "ok", check=False, timeout=10).strip():
+            break
+        time.sleep(5)
     # 设备可能还在恢复连接，首两条宽容（失败由后续状态机重试覆盖，run #31 教训）
     adb("shell", "am", "force-stop", "com.greenpoint.android.mc10086.activity", check=False)
     # monkey 在 redroid 上注入受限（SYS_KEYS 警告后以非零码退出，App 根本不启动），改用 am start 直拉启动页
