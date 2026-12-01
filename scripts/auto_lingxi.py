@@ -14,7 +14,6 @@ START_ACTIVITY = "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.
 # 直接拉起数字人 Activity 可绕开该拦截；activity 名来自 assets/easygo.json。
 DIGITAL_ACTIVITIES = (
     "com.cmos.digitalperson.DigitalPersionActivityNew",
-    "com.cmos.digitalperson.DigitalTestActivity",
 )
 LANGUAGE_POPUP_HANDLED = False
 
@@ -141,10 +140,14 @@ def restart_app():
     start_app()
 
 
-def launch_digital_activity(activity):
+def launch_digital_activity(activity, out):
     component = f"{APP_PACKAGE}/{activity}"
-    output = adb("shell", "am", "start", "-W", "-n", component, check=False, timeout=40)
-    ok = "Error" not in output and "Exception" not in output and "not found" not in output
+    # run #48：am start -W 会在 Activity 已 START 但仍加载 WebView 时返回非预期文本，
+    # 导致误判失败。去掉 -W，并把完整输出落盘供下一轮取证。
+    output = adb("shell", "am", "start", "-n", component, check=False, timeout=40)
+    with (out / "direct-launch.log").open("a", encoding="utf-8") as f:
+        f.write(f"[{time.strftime('%H:%M:%S')}] {component}\n{output}\n")
+    ok = "Error type" not in output and "not found" not in output
     print(f"[auto] direct launch {component}: ok={ok} output={output.strip()[:500]!r}")
     return ok
 
@@ -518,10 +521,10 @@ def main():
         if home_ready_rounds >= 1 and digital_launches < len(DIGITAL_ACTIVITIES):
             activity = DIGITAL_ACTIVITIES[digital_launches]
             digital_launches += 1
-            if launch_digital_activity(activity):
+            if launch_digital_activity(activity, out):
                 probe, _ = wait_for(
                     is_lingxi_page,
-                    timeout=15,
+                    timeout=25,
                     interval=1,
                     dump_path=out / f"digital-direct-{digital_launches}.xml",
                 )
