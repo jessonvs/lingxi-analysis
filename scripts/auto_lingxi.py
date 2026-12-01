@@ -106,9 +106,50 @@ def wait_for(predicate, timeout=60, interval=1):
     return None, last_nodes
 
 
+def current_activity():
+    output = adb("shell", "dumpsys", "activity", "activities", check=False)
+    for line in output.splitlines():
+        if "mResumedActivity" in line:
+            return line.strip()
+    return "unknown"
+
+
+def screencap(path):
+    path.write_bytes(
+        subprocess.check_output(adb_prefix() + ["exec-out", "screencap", "-p"], timeout=30)
+    )
+
+
+def log_state(out, attempt, nodes):
+    activity = current_activity()
+    labels = []
+    for node in nodes:
+        label = node["desc"] or node["text"]
+        if label and label not in labels:
+            labels.append(label)
+        if len(labels) >= 16:
+            break
+    line = (
+        f"[{time.strftime('%H:%M:%S')}] attempt={attempt:02d} "
+        f"activity={activity} nodes={len(nodes)} labels={labels!r}\n"
+    )
+    print(line, end="")
+    with open(out / "ui-state.log", "a", encoding="utf-8") as f:
+        f.write(line)
+    screencap(out / f"state-{attempt:02d}.png")
+
+
 def close_popups(nodes):
     for node in nodes:
         label = node["desc"] or node["text"]
+        rid = node["rid"]
+        # run #42：隐私通过后首页弹出“获取粘贴内容”权限框。
+        # dialog_btn1 = 不允许；必须显式拒绝，否则会一直遮住 AI 入口。
+        if label == "不允许" or rid.endswith("dialog_btn1"):
+            tap_node(node)
+            print("[auto] clipboard permission denied")
+            time.sleep(1.5)
+            return True
         if label in ("关闭", "取消", "暂不", "以后再说") and node["clickable"]:
             tap_node(node)
             time.sleep(1)
@@ -145,6 +186,7 @@ def main():
             break
         dump_name = "startup.xml" if attempt < 4 else "before-lingxi.xml"
         nodes = dump_ui(out / dump_name)
+        log_state(out, attempt, nodes)
 
         # 1) 政策页由 App 通过 ACTION_VIEW 交给系统 WebView Browser Tester 打开。
         #    run #40 的脚本每次看到它就在 5 秒内 force-stop，页面/TLS 请求根本来不及完成；
@@ -209,17 +251,18 @@ def main():
             time.sleep(4)
             continue
 
-        # 4) AI 入口
-        entry = find_node(nodes, text="AI灵犀", contains=True)
-        if entry is None:
-            entry = find_node(nodes, desc="AI灵犀", contains=True)
-        if entry is None:
-            entry = find_node(nodes, rid="cmcc_digital_ai_tab", contains=True)
-        if entry:
-            tap_node(entry)
-            time.sleep(4)
-            break
-        # 5) 访客浏览 / 关闭登录框 / 常规弹窗
+        # 4) 先清理遮挡首页的权限框 / 登录框，再寻找 AI 入口。
+        #    run #42 的 clipboard 弹窗会在 AI 入口判断之前一直阻塞状态机。
+        if find_node(nodes, text="将获取您的粘贴内容", contains=True):
+            deny = (
+                find_node(nodes, rid="dialog_btn1", contains=True)
+                or find_node(nodes, text="不允许", contains=True)
+            )
+            if deny:
+                tap_node(deny)
+                print("[auto] clipboard permission denied")
+                time.sleep(2)
+                continue
         visitor = find_node(nodes, text="访客浏览", contains=True)
         if visitor:
             tap_node(visitor)
@@ -232,6 +275,22 @@ def main():
             continue
         if close_popups(nodes):
             continue
+
+        # 5) AI 入口。未登录首页可能只暴露“移起AI”横幅，旧真机则是原生悬浮入口。
+        entry = find_node(nodes, text="AI灵犀", contains=True)
+        if entry is None:
+            entry = find_node(nodes, desc="AI灵犀", contains=True)
+        if entry is None:
+            entry = find_node(nodes, text="AI 灵犀", contains=True)
+        if entry is None:
+            entry = find_node(nodes, text="移起AI", contains=True)
+        if entry is None:
+            entry = find_node(nodes, rid="cmcc_digital_ai_tab", contains=True)
+        if entry:
+            print(f"[auto] AI entry clicked: text={entry['text']!r} desc={entry['desc']!r} rid={entry['rid']!r}")
+            tap_node(entry)
+            time.sleep(4)
+            break
         time.sleep(2)
 
     entry, nodes = wait_for(
