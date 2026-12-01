@@ -156,10 +156,10 @@ jobs:
               -e 's#^ro.product.name=.*#ro.product.name=plato#' \
               -e 's#^ro.product.marketname=.*#ro.product.marketname=Xiaomi 12#' \
               spoof/system.build.prop || true
-            cat > spoof/Dockerfile <<'EOF'
-            FROM redroid/redroid:13.0.0-latest
-            COPY system.build.prop /system/build.prop
-            EOF
+            {
+              echo "FROM redroid/redroid:13.0.0-latest"
+              echo "COPY system.build.prop /system/build.prop"
+            } > spoof/Dockerfile
             docker build -t redroid-spoofed ./spoof && IMAGE=redroid-spoofed
           fi
           docker run -itd --rm --privileged --network bridge -p 5555:5555 \
