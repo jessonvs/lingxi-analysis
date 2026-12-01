@@ -128,48 +128,66 @@ jobs:
           adb -s 127.0.0.1:5555 shell "for f in /data/user/0/com.greenpoint.android.mc10086.activity/shared_prefs/*.xml /data/user/0/com.greenpoint.android.mc10086.activity/files/*; do echo \"===== \$f\"; head -c 2000 \"\$f\" 2>/dev/null; echo; done" > analysis-run/appdata-files.txt 2>&1 || true
           wc -c analysis-run/appdata.txt analysis-run/appdata-files.txt || true
 
-      - name: Spoof device fingerprint
+      - name: Build spoofed image and boot
         run: |
-          # 风控 SDK 检测 redroid 指纹 → App 自杀+PackageInstaller 静默自卸载（#13-#17 实测）。
-          # 伪造真机指纹：改全部 build.prop 后重启容器生效。
-          adb -s 127.0.0.1:5555 root || true
-          sleep 2
-          adb -s 127.0.0.1:5555 shell "getprop | grep -E 'ro.product|ro.build.fingerprint|ro.kernel.qemu|ro.hardware'" > analysis-run/props-before.txt 2>&1 || true
-          adb -s 127.0.0.1:5555 shell "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; for f in /system/build.prop /system/system/build.prop /vendor/build.prop /product/build.prop /system/etc/prop.default; do [ -f \$f ] && echo \"patching \$f\"; done; true" || true
-          adb -s 127.0.0.1:5555 shell "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; mount -o remount,rw /vendor 2>/dev/null; mount -o remount,rw /product 2>/dev/null; true"
-          adb -s 127.0.0.1:5555 shell "for f in /system/build.prop /system/system/build.prop /vendor/build.prop /product/build.prop /system/etc/prop.default; do [ -f \$f ] && (sed -i -E \
-            -e 's#^ro.product.brand=.*#ro.product.brand=Xiaomi#' \
-            -e 's#^ro.product.manufacturer=.*#ro.product.manufacturer=Xiaomi#' \
-            -e 's#^ro.product.model=.*#ro.product.model=2201123G#' \
-            -e 's#^ro.product.device=.*#ro.product.device=plato#' \
-            -e 's#^ro.product.name=.*#ro.product.name=plato#' \
-            -e 's#^ro.product.marketname=.*#ro.product.marketname=Xiaomi 12#' \
-            -e 's#^ro.build.fingerprint=.*#ro.build.fingerprint=Xiaomi/plato/plato:13/SKQ1.211006.001/V14.0.4.0.TLKCNXM:user/release-keys#' \
-            -e 's#^ro.hardware=.*#ro.hardware=qcom#' \
-            -e 's#^ro.kernel.qemu=.*#ro.kernel.qemu=0#' \
-            \$f || echo \"patch skip: \$f\"); done; true" || true
-          adb -s 127.0.0.1:5555 shell "grep -E 'ro.product.brand|ro.product.model|ro.build.fingerprint' /system/build.prop | head -5" || true
-          # 重启容器让 props 生效（boot 失败 → 清空 /data 卷重建裸容器，5 分钟预算，
-          # 整个 job 必须在 runner 46 分钟死亡线之前跑完）
-          docker restart lingxi
+          # 构建期伪造：docker create + cp 抽出 build.prop，宿主机 sed，docker build 出带假指纹的镜像。
+          # 不在运行中重启容器（第二次 boot 从不成功，#21-#24 实测），一次开机直接带假指纹。
+          docker rm -f lingxi >/dev/null 2>&1 || true
+          docker rm -f extract >/dev/null 2>&1 || true
+          rm -rf ~/redroid-data && mkdir -p ~/redroid-data
+          docker create --name extract redroid/redroid:13.0.0-latest
+          mkdir -p spoof
+          docker cp extract:/system/build.prop spoof/system.build.prop || true
+          docker cp extract:/vendor/build.prop spoof/vendor.build.prop || true
+          docker cp extract:/product/build.prop spoof/product.build.prop || true
+          docker cp extract:/system/etc/prop.default spoof/prop.default || true
+          docker rm -f extract >/dev/null 2>&1 || true
+          for f in spoof/*.build.prop spoof/prop.default; do
+            [ -f "$f" ] && sed -i -E \
+              -e 's#^ro.product.brand=.*#ro.product.brand=Xiaomi#' \
+              -e 's#^ro.product.manufacturer=.*#ro.product.manufacturer=Xiaomi#' \
+              -e 's#^ro.product.model=.*#ro.product.model=2201123G#' \
+              -e 's#^ro.product.device=.*#ro.product.device=plato#' \
+              -e 's#^ro.product.name=.*#ro.product.name=plato#' \
+              -e 's#^ro.product.marketname=.*#ro.product.marketname=Xiaomi 12#' \
+              -e 's#^ro.build.fingerprint=.*#ro.build.fingerprint=Xiaomi/plato/plato:13/SKQ1.211006.001/V14.0.4.0.TLKCNXM:user/release-keys#' \
+              -e 's#^ro.hardware=.*#ro.hardware=qcom#' \
+              -e 's#^ro.kernel.qemu=.*#ro.kernel.qemu=0#' \
+              "$f" || true
+          done
+          grep -h -E 'ro.product.brand|ro.product.model|ro.build.fingerprint' spoof/*.build.prop spoof/prop.default 2>/dev/null | head -6 || true
+          cat > spoof/Dockerfile <<'EOF'
+          FROM redroid/redroid:13.0.0-latest
+          COPY system.build.prop /system/build.prop
+          COPY vendor.build.prop /vendor/build.prop
+          COPY product.build.prop /product/build.prop
+          COPY prop.default /system/etc/prop.default
+          EOF
+          docker build -t redroid-spoofed ./spoof
+          docker run -itd --rm --privileged --network host \
+            --memory=8g --memory-swap=8g --cpus=2 \
+            -v ~/redroid-data:/data \
+            --name lingxi \
+            redroid-spoofed \
+            androidboot.redroid_width=720 \
+            androidboot.redroid_height=1280 \
+            androidboot.redroid_dpi=320 \
+            androidboot.redroid_gpu_mode=guest
           sleep 10
           adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
           BOOT_OK=0
           for i in $(seq 1 60); do
             if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
-              echo "reboot completed after $((i*5))s"
+              echo "boot completed after $((i*5))s"
               BOOT_OK=1
               break
             fi
             sleep 5
           done
           if [ "$BOOT_OK" != "1" ]; then
-            # 关键证据：boot 失败的容器日志尾部（下次迭代定位 spoof 后 boot 失败原因）
             docker logs --tail 1500 lingxi > analysis-run/docker-boot-fail.log 2>&1 || true
-            echo "WARN: spoofed container failed to boot — wiping /data volume and rebuilding clean"
+            echo "WARN: spoofed image failed to boot — falling back to clean image"
             docker rm -f lingxi || true
-            rm -rf ~/redroid-data || true
-            mkdir -p ~/redroid-data
             docker run -itd --rm --privileged --network host \
               --memory=8g --memory-swap=8g --cpus=2 \
               -v ~/redroid-data:/data \
@@ -189,13 +207,13 @@ jobs:
               sleep 5
             done
           fi
-          adb shell "getprop ro.product.model; getprop ro.build.fingerprint" || true
-          # 若走了 fallback 重建，/data 被清空，DNS/SELinux 设置需重打
-          adb shell setprop net.dns1 127.0.0.53 || true
-          adb shell setprop net.dns2 8.8.8.8 || true
-          adb shell ndc resolver setnetdns 1 "" 127.0.0.53 8.8.8.8 || true
-          adb shell settings put global private_dns_mode off || true
-          adb shell setenforce 0 || true
+          timeout 10 adb shell "getprop ro.product.model; getprop ro.build.fingerprint" || true
+          # DNS/SELinux（/data 全新，首次配置）
+          timeout 10 adb shell setprop net.dns1 127.0.0.53 || true
+          timeout 10 adb shell setprop net.dns2 8.8.8.8 || true
+          timeout 10 adb shell ndc resolver setnetdns 1 "" 127.0.0.53 8.8.8.8 || true
+          timeout 10 adb shell settings put global private_dns_mode off || true
+          timeout 10 adb shell setenforce 0 || true
 
       - name: Download APK
         run: |
