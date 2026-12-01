@@ -134,7 +134,7 @@ jobs:
           # 不在运行中重启容器（第二次 boot 从不成功，#21-#24 实测），一次开机直接带假指纹。
           docker rm -f lingxi >/dev/null 2>&1 || true
           docker rm -f extract >/dev/null 2>&1 || true
-          rm -rf ~/redroid-data && mkdir -p ~/redroid-data
+          sudo rm -rf ~/redroid-data && mkdir -p ~/redroid-data
           docker create --name extract redroid/redroid:13.0.0-latest
           mkdir -p spoof
           docker cp extract:/system/build.prop spoof/system.build.prop || true
@@ -156,13 +156,15 @@ jobs:
               "$f" || true
           done
           grep -h -E 'ro.product.brand|ro.product.model|ro.build.fingerprint' spoof/*.build.prop spoof/prop.default 2>/dev/null | head -6 || true
-          cat > spoof/Dockerfile <<'EOF'
-          FROM redroid/redroid:13.0.0-latest
-          COPY system.build.prop /system/build.prop
-          COPY vendor.build.prop /vendor/build.prop
-          COPY product.build.prop /product/build.prop
-          COPY prop.default /system/etc/prop.default
-          EOF
+          # 动态生成 Dockerfile：只 COPY 真实存在的文件（镜像里没有 /product/build.prop 和 prop.default）
+          {
+            echo "FROM redroid/redroid:13.0.0-latest"
+            [ -f spoof/system.build.prop ] && echo "COPY system.build.prop /system/build.prop"
+            [ -f spoof/vendor.build.prop ] && echo "COPY vendor.build.prop /vendor/build.prop"
+            [ -f spoof/product.build.prop ] && echo "COPY product.build.prop /product/build.prop"
+            [ -f spoof/prop.default ] && echo "COPY prop.default /system/etc/prop.default"
+          } > spoof/Dockerfile
+          cat spoof/Dockerfile
           docker build -t redroid-spoofed ./spoof
           docker run -itd --rm --privileged --network host \
             --memory=8g --memory-swap=8g --cpus=2 \
