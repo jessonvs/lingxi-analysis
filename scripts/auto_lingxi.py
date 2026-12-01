@@ -65,6 +65,8 @@ def dump_ui(path):
             "rid": node.get("resource-id", ""),
             "class": node.get("class", ""),
             "clickable": node.get("clickable") == "true",
+            "checked": node.get("checked") == "true",
+            "enabled": node.get("enabled") == "true",
             "bounds": (x1, y1, x2, y2),
         })
     return nodes
@@ -181,24 +183,21 @@ def main():
         if find_node(nodes, text="欢迎使用中国移动", contains=True):
             if args.agree_privacy.lower() != "true":
                 break  # 未开同意开关，保持现状交由上层判断
-            agree = find_node(nodes, text="同意", contains=True)
-            if agree:
-                # 自适应勾选：cb → 触摸代理条 → 整行；勾上复选框可能直接放行（redroid #6 实测）
-                for target in (
-                    find_node(nodes, rid="cb_privacy_service", contains=True),
-                    find_node(nodes, rid="checkbox_temp", contains=True),
-                    find_node(nodes, rid="lly_privacy_service", contains=True),
-                    find_node(nodes, text="查阅并同意", contains=True),
-                ):
-                    if target is None:
-                        continue
-                    tap_node(target)
-                    time.sleep(1.2)
-                    if not find_node(dump_ui(out / "privacy-check.xml"), text="欢迎使用中国移动", contains=True):
-                        break  # 弹窗已消失
-                else:
-                    tap_node(agree)
-                    time.sleep(3)
+            # run #41：cb_privacy_service 是“打开政策链接”的文本点击区，点它会再次拉起
+            # childrenPrivacyPolicy WebView；真正复选框是 checkbox_temp。先只点复选框，
+            # 再点 btn_agree，避免进入“政策页 → BACK → 协议弹窗”的无限循环。
+            checkbox = find_node(nodes, rid="checkbox_temp", contains=True)
+            if checkbox and not checkbox["checked"]:
+                tap_node(checkbox)
+                time.sleep(1.2)
+                nodes = dump_ui(out / "privacy-check.xml")
+            agree = (
+                find_node(nodes, rid="btn_agree", contains=True)
+                or find_node(nodes, text="同意", contains=True)
+            )
+            if agree and agree["enabled"]:
+                tap_node(agree)
+                time.sleep(4)
             continue
 
         # 3) App 进程死亡：复活（同意后 App 会主动退出，等政策 webview 处理完）
