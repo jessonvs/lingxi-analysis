@@ -296,15 +296,25 @@ jobs:
 
       - name: Run UI automation and Frida hooks
         run: |
-          # 容器重建后 adb 缓存旧连接，强制重连（run #30 教训）
+          # 容器重建后 adb 缓存旧连接，强制重连 + 可达性重试（run #30/#31 教训）
           adb disconnect 127.0.0.1:5555 >/dev/null 2>&1 || true
-          adb connect 127.0.0.1:5555 || true
+          adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+          DEVICE_OK=0
+          for i in $(seq 1 12); do
+            if timeout 5 adb -s 127.0.0.1:5555 shell echo ok >/dev/null 2>&1; then
+              echo "device reachable (attempt $i)"
+              DEVICE_OK=1
+              break
+            fi
+            adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+            sleep 5
+          done
+          [ "$DEVICE_OK" = "1" ] || { echo "FATAL: device unreachable after retries"; exit 1; }
           timeout 30 adb -s 127.0.0.1:5555 wait-for-device || true
-          adb -s 127.0.0.1:5555 shell getprop sys.boot_completed || true
           # bridge 模式下从 docker0 网关访问宿主机 mitmproxy（监听 0.0.0.0:8080）
           # 注意：只设现代 http_proxy。legacy 三元组（global_http_proxy_host 等）会触发
           # App 的 MITM 检测自毁（redroid #10-#16 App 秒死/包消失的分水岭），禁止恢复。
-          adb -s 127.0.0.1:5555 shell settings put global http_proxy 172.17.0.1:8080
+          adb -s 127.0.0.1:5555 shell settings put global http_proxy 172.17.0.1:8080 || true
           set +e
           rm -f analysis-run/frida-console.log
           echo "frida attach disabled (anti-frida self-kill on attach, see redroid #12)" > analysis-run/frida-console.log
