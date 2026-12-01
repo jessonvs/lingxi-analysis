@@ -187,6 +187,11 @@ jobs:
             docker logs --tail 2000 lingxi > analysis-run/docker-boot-fail.log 2>&1 || true
             echo "WARN: container failed to boot in 6min — capturing logs"
           fi
+          # 修复 /data/data 符号链接（redroid 镜像疑似缺失 → installd 无法创建 App 数据目录
+          # → App 无数据裸奔、协议/配置永远写不住，#8-#37 所有持久化失败的根因）
+          timeout 10 adb shell "ls -la /data/data 2>&1 | head -3" || true
+          timeout 10 adb shell "[ -d /data/data ] || { rm -rf /data/data 2>/dev/null; ln -s /data/user/0 /data/data; }" || true
+          timeout 10 adb shell "ls -la /data/data 2>&1 | head -3" || true
           # DNS/SELinux（/data 全新，首次配置）
           timeout 10 adb shell setprop net.dns1 8.8.8.8 || true
           timeout 10 adb shell setprop net.dns2 8.8.8.8 || true
