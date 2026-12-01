@@ -26,14 +26,19 @@ def adb(*args, check=True, timeout=90):
     return result.stdout
 
 
+def adb_prefix():
+    return ["adb"] + (["-s", SERIAL] if SERIAL else [])
+
+
 def dump_ui(path):
     # uiautomator dump 在 redroid 上可能挂死，必须带超时（runner 被饿死教训 #20）
+    prefix = adb_prefix()
     r_dump = subprocess.run(
-        ["adb", "shell", "uiautomator", "dump", "/sdcard/window.xml"],
+        prefix + ["shell", "uiautomator", "dump", "/sdcard/window.xml"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", timeout=45)
     r_pull = subprocess.run(
-        ["adb", "pull", "/sdcard/window.xml", str(path)],
+        prefix + ["pull", "/sdcard/window.xml", str(path)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", timeout=45)
     if not path.exists():
@@ -131,20 +136,45 @@ def main():
     time.sleep(8)
 
     deadline = time.time() + 600  # 10 分钟总预算，防止 runner 被饿死（#20 教训）
-    for attempt in range(12):
+    webview_seen_at = None
+    webview_round = 0
+    for attempt in range(24):
         if time.time() > deadline:
             break
         dump_name = "startup.xml" if attempt < 4 else "before-lingxi.xml"
         nodes = dump_ui(out / dump_name)
 
-        # 1) 政策 WebView 前台（此版本首启可能先弹政策页再弹协议框）：
-        #    webview shell 常驻进程缓存代理设置前的网络状态，先 force-stop 再 BACK
-        if find_node(nodes, text="Webpage not available", contains=True) \
-                or find_node(nodes, desc="About WebView", contains=True) \
-                or find_node(nodes, text="WebView Browser Tester", contains=True):
-            adb("shell", "am", "force-stop", "org.chromium.webview_shell", check=False)
-            adb("shell", "input", "keyevent", "4")
-            time.sleep(2)
+        # 1) 政策页由 App 通过 ACTION_VIEW 交给系统 WebView Browser Tester 打开。
+        #    run #40 的脚本每次看到它就在 5 秒内 force-stop，页面/TLS 请求根本来不及完成；
+        #    这里改为最多等待 35 秒，检测到政策正文就立即 BACK 返回 App。
+        webview_here = (
+            find_node(nodes, text="Webpage not available", contains=True)
+            or find_node(nodes, desc="About WebView", contains=True)
+            or find_node(nodes, text="WebView Browser Tester", contains=True)
+        )
+        if webview_here:
+            if webview_seen_at is None:
+                webview_seen_at = time.time()
+                webview_round += 1
+                print(f"[auto] policy WebView round {webview_round} opened; waiting for load")
+            dump_ui(out / f"policy-webview-{webview_round}.xml")
+            (out / f"policy-webview-{webview_round}.png").write_bytes(
+                subprocess.check_output(adb_prefix() + ["exec-out", "screencap", "-p"], timeout=30)
+            )
+            policy_loaded = (
+                find_node(nodes, text="儿童隐私", contains=True)
+                or find_node(nodes, text="隐私保护须知", contains=True)
+                or find_node(nodes, text="儿童个人信息", contains=True)
+            )
+            page_error = find_node(nodes, text="Webpage not available", contains=True)
+            waited = time.time() - webview_seen_at
+            if policy_loaded or page_error or waited >= 35:
+                print(f"[auto] policy WebView done: loaded={bool(policy_loaded)} error={bool(page_error)} waited={waited:.1f}s")
+                adb("shell", "input", "keyevent", "4")
+                webview_seen_at = None
+                time.sleep(3)
+            else:
+                time.sleep(3)
             continue
 
         # 2) 隐私协议弹窗
@@ -244,7 +274,7 @@ def main():
     time.sleep(15)
     nodes = dump_ui(out / "after-send.xml")
     (out / "after-send.png").write_bytes(
-        subprocess.check_output(["adb", "exec-out", "screencap", "-p"])
+        subprocess.check_output(adb_prefix() + ["exec-out", "screencap", "-p"], timeout=30)
     )
     print(f"UI automation complete: {out / 'after-send.xml'}")
 
