@@ -102,10 +102,11 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    adb("shell", "am", "force-stop", "com.greenpoint.android.mc10086.activity")
+    # 设备可能还在恢复连接，首两条宽容（失败由后续状态机重试覆盖，run #31 教训）
+    adb("shell", "am", "force-stop", "com.greenpoint.android.mc10086.activity", check=False)
     # monkey 在 redroid 上注入受限（SYS_KEYS 警告后以非零码退出，App 根本不启动），改用 am start 直拉启动页
     adb("shell", "am", "start", "-W", "-n",
-        "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity")
+        "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity", check=False)
     time.sleep(8)
 
     deadline = time.time() + 600  # 10 分钟总预算，防止 runner 被饿死（#20 教训）
