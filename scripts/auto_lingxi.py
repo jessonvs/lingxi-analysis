@@ -13,6 +13,10 @@ START_ACTIVITY = "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.
 # run #45：首页“AI尝鲜”和底部“点我~”都会强制跳登录页。首页入口包含登录拦截，
 # 直接拉起数字人 Activity 可绕开该拦截；activity 名来自 assets/easygo.json。
 DIGITAL_ACTIVITIES = (
+    # run #49：首页就绪后剪贴板权限弹窗才弹出，第一次 direct launch 被挡住。
+    # 同名 Activity 重试 3 次；每轮主循环会先清理弹窗，再重新拉起。
+    "com.cmos.digitalperson.DigitalPersionActivityNew",
+    "com.cmos.digitalperson.DigitalPersionActivityNew",
     "com.cmos.digitalperson.DigitalPersionActivityNew",
 )
 LANGUAGE_POPUP_HANDLED = False
