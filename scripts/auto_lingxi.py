@@ -514,9 +514,9 @@ def main():
         else:
             home_ready_rounds = 0
 
-        # 5.0) run #46：入口被登录页拦截后，用 am start 直接拉起数字人 Activity，
-        # 绕过首页入口的登录校验。两个候选名来自 assets/easygo.json 与 Manifest。
-        if login_redirect_seen and home_ready_rounds >= 1 and digital_launches < len(DIGITAL_ACTIVITIES):
+        # 5.0) run #47：首页入口会强制登录或随轮播漂移，首页就绪后直接用
+        # am start 拉起数字人 Activity。两个候选名来自 assets/easygo.json 与 Manifest。
+        if home_ready_rounds >= 1 and digital_launches < len(DIGITAL_ACTIVITIES):
             activity = DIGITAL_ACTIVITIES[digital_launches]
             digital_launches += 1
             if launch_digital_activity(activity):
@@ -550,38 +550,8 @@ def main():
             time.sleep(4)
             break
 
-        # 5.2) UIAutomator 常常只导出原生壳节点，看不到 WebView 文本。run #44
-        # 截图确认右上角有“AI尝鲜”标签，先点该标签；未打开聊天页再尝试底部悬浮按钮。
-        if home_ready_rounds >= 2 and ai_tab_taps < 1:
-            entry = ai_tab_coordinate(nodes)
-            print(f"[auto] AI tab coordinate fallback: {entry['bounds']}")
-            tap_node(entry)
-            ai_tab_taps += 1
-            probe, _ = wait_for(
-                is_lingxi_page,
-                timeout=12,
-                interval=1,
-                dump_path=out / "lingxi-tab-probe.xml",
-            )
-            if probe:
-                break
-            continue
-
-        if home_ready_rounds >= 3 and coordinate_taps < 2:
-            entry = ai_entry_coordinate(nodes)
-            if entry:
-                print(f"[auto] AI coordinate fallback tap {coordinate_taps + 1}/2: {entry['bounds']}")
-                tap_node(entry)
-                coordinate_taps += 1
-                probe, _ = wait_for(
-                    is_lingxi_page,
-                    timeout=12,
-                    interval=1,
-                    dump_path=out / "lingxi-coordinate-probe.xml",
-                )
-                if probe:
-                    break
-                continue
+        # run #46：首页内容会动态轮播/横滑，固定坐标会误点到“携号转入”等 H5。
+        # direct am start 已覆盖入口路径，这里不再使用坐标兜底。
         time.sleep(2)
 
     entry, nodes = wait_for(
