@@ -371,9 +371,17 @@ jobs:
             done
             return 1
           }
-          probe_host ordertoken "http://h.app.coc.10086.cn/ngpsie/psiesso/oauth/ordertoken" || { cat analysis-run/probe-ordertoken-host.txt; exit 1; }
-          probe_host home "https://h.app.coc.10086.cn/cmcc-app/app-pages/home.html" || { cat analysis-run/probe-home-host.txt; exit 1; }
-          probe_host policy "$POLICY_URL" || { cat analysis-run/probe-policy-host.txt; exit 1; }
+          # run #53：ordertoken 会偶发瞬时超时，不能因它单独失败就放弃整轮 UI。
+          # 只要 home.html 或政策页任一可达即继续；ordertoken 仅作诊断告警。
+          probe_host ordertoken "http://h.app.coc.10086.cn/ngpsie/psiesso/oauth/ordertoken" || { cat analysis-run/probe-ordertoken-host.txt; echo "WARNING: ordertoken probe failed, continue"; }
+          HOME_OK=0
+          POLICY_OK=0
+          probe_host home "https://h.app.coc.10086.cn/cmcc-app/app-pages/home.html" && HOME_OK=1 || { cat analysis-run/probe-home-host.txt; true; }
+          probe_host policy "$POLICY_URL" && POLICY_OK=1 || { cat analysis-run/probe-policy-host.txt; true; }
+          if [ "$HOME_OK" != "1" ] && [ "$POLICY_OK" != "1" ]; then
+            echo "FATAL: both home.html and policy probes failed"
+            exit 1
+          fi
           grep -o '<title>[^<]*' analysis-run/probe-policy.body >> analysis-run/probe-policy-host.txt 2>/dev/null || true
           # Android 侧单独打开政策页，给足 25 秒；这一步用于判断系统浏览器是否真正走代理。
           adb -s 127.0.0.1:15555 shell settings put global http_proxy 172.17.0.1:8080 || true
