@@ -19,7 +19,6 @@ DIGITAL_ACTIVITIES = (
     "com.cmos.digitalperson.DigitalPersionActivityNew",
     "com.cmos.digitalperson.DigitalPersionActivityNew",
 )
-LANGUAGE_POPUP_HANDLED = False
 
 
 def adb(*args, check=True, timeout=90):
@@ -307,14 +306,12 @@ def log_state(out, attempt, nodes):
 
 
 def close_popups(nodes):
-    global LANGUAGE_POPUP_HANDLED
-    # run #47：btn_cancel(不再提醒) 的 bounds=[40,1052][348,1138] 与底部
-    # “探索”标签重叠；反复点它会把首页切到探索页。改点弹窗右上角 X，且只处理一次。
-    if not LANGUAGE_POPUP_HANDLED and find_node(nodes, rid="iv_top_close", contains=True):
+    # run #51：语言弹窗会在 WebView 重载后再次出现；一次性标记会导致后续弹窗残留。
+    # X 按钮 bounds=[649,547][691,589] 不与底部标签重叠，每次出现都点它是安全的。
+    if find_node(nodes, rid="iv_top_close", contains=True):
         close = find_node(nodes, rid="iv_top_close", contains=True)
         if close:
             tap_node(close)
-            LANGUAGE_POPUP_HANDLED = True
             print("[auto] language switch popup dismissed via top X")
             time.sleep(2)
             return True
