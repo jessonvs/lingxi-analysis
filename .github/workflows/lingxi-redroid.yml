@@ -275,6 +275,51 @@ jobs:
           EOF
           echo "OPENSSL_CONF=/tmp/openssl-legacy.cnf" >> "$GITHUB_ENV"
 
+      - name: Preflight critical host DNS
+        run: |
+          # run #43：mitmproxy 在首页初始化前解析 h.app.coc.10086.cn 时出现
+          # [Errno -3] Temporary failure in name resolution，oauth/ordertoken 随即失败，
+          # 首页 H5 没有发出 home.html 请求。这里在代理启动前重试解析并写入
+          # /etc/hosts，避免 systemd-resolved 的瞬时抖动再次打断初始化链路。
+          mkdir -p analysis-run
+          HOST="h.app.coc.10086.cn"
+          LOG="analysis-run/critical-dns.txt"
+          : > "$LOG"
+          resolve_ok=0
+          for i in $(seq 1 12); do
+            echo "=== DNS attempt $i ===" | tee -a "$LOG"
+            if getent ahosts "$HOST" | tee -a "$LOG"; then
+              resolve_ok=1
+              break
+            fi
+            sudo resolvectl flush-caches >> "$LOG" 2>&1 || true
+            sleep 5
+          done
+          if [ "$resolve_ok" != "1" ]; then
+            echo "DNS still failing; restarting systemd-resolved once" | tee -a "$LOG"
+            sudo systemctl restart systemd-resolved >> "$LOG" 2>&1 || true
+            sleep 3
+            for i in $(seq 1 6); do
+              echo "=== DNS after resolver restart $i ===" | tee -a "$LOG"
+              if getent ahosts "$HOST" | tee -a "$LOG"; then
+                resolve_ok=1
+                break
+              fi
+              sleep 5
+            done
+          fi
+          if [ "$resolve_ok" != "1" ]; then
+            echo "FATAL: cannot resolve $HOST" | tee -a "$LOG"
+            exit 1
+          fi
+          # 固定本次 runner 解析到的地址，后续 mitmproxy 不再依赖瞬时 DNS。
+          sudo grep -qF "$HOST" /etc/hosts || \
+            getent ahosts "$HOST" | awk '{print $1}' | sort -u | while read -r ip; do
+              echo "$ip $HOST" | sudo tee -a /etc/hosts >/dev/null
+            done
+          echo "=== pinned /etc/hosts ===" | tee -a "$LOG"
+          grep -E "(^|[[:space:]])$HOST([[:space:]]|$)" /etc/hosts | tee -a "$LOG"
+
       - name: Start capture proxy
         run: |
           mkdir -p analysis-run
@@ -303,15 +348,33 @@ jobs:
         run: |
           mkdir -p analysis-run
           POLICY_URL="https://h.app.coc.10086.cn/cmcc-app/privacyPolicy/childrenPrivacyPolicy.html"
-          # 宿主经 mitmproxy 验证上游和证书，和 Android WebView 链路分开取证。
-          set +e
-          curl -sS --max-time 30 --proxy http://127.0.0.1:8080 \
-            --cacert "$HOME/.mitmproxy/mitmproxy-ca-cert.pem" \
-            -o /tmp/childrenPrivacyPolicy.html \
-            -w "host proxy status=%{http_code} time=%{time_total}s\n" "$POLICY_URL" \
-            > analysis-run/policy-probe-host.txt 2>&1
-          echo "curl rc=$?" >> analysis-run/policy-probe-host.txt
-          grep -o '<title>[^<]*' /tmp/childrenPrivacyPolicy.html >> analysis-run/policy-probe-host.txt 2>/dev/null || true
+          # 宿主经 mitmproxy 验证关键初始化接口、首页 H5 与证书；和 Android WebView
+          # 链路分开取证。run #43 的 ordertoken DNS 失败必须在 UI 阶段前暴露并重试。
+          probe_host() {
+            name="$1"
+            url="$2"
+            log="analysis-run/probe-${name}-host.txt"
+            body="analysis-run/probe-${name}.body"
+            : > "$log"
+            for i in $(seq 1 5); do
+              set +e
+              code=$(curl -sS --fail --max-time 30 --proxy http://127.0.0.1:8080 \
+                --cacert "$HOME/.mitmproxy/mitmproxy-ca-cert.pem" \
+                -o "$body" -w "%{http_code}" "$url" 2>> "$log")
+              rc=$?
+              set -e
+              echo "attempt=$i rc=$rc status=$code url=$url" >> "$log"
+              if [ "$rc" = "0" ] && [ "$code" = "200" ]; then
+                return 0
+              fi
+              sleep 5
+            done
+            return 1
+          }
+          probe_host ordertoken "http://h.app.coc.10086.cn/ngpsie/psiesso/oauth/ordertoken" || { cat analysis-run/probe-ordertoken-host.txt; exit 1; }
+          probe_host home "https://h.app.coc.10086.cn/cmcc-app/app-pages/home.html" || { cat analysis-run/probe-home-host.txt; exit 1; }
+          probe_host policy "$POLICY_URL" || { cat analysis-run/probe-policy-host.txt; exit 1; }
+          grep -o '<title>[^<]*' analysis-run/probe-policy.body >> analysis-run/probe-policy-host.txt 2>/dev/null || true
           # Android 侧单独打开政策页，给足 25 秒；这一步用于判断系统浏览器是否真正走代理。
           adb -s 127.0.0.1:15555 shell settings put global http_proxy 172.17.0.1:8080 || true
           adb -s 127.0.0.1:15555 shell am force-stop org.chromium.webview_shell || true
@@ -352,6 +415,7 @@ jobs:
           ADB_SERIAL=127.0.0.1:15555 python scripts/auto_lingxi.py \
             --text "${{ inputs.message }}" \
             --out analysis-run \
+            --proxy-log mitmproxy.log \
             --agree-privacy "${{ inputs.agree_privacy }}"
           ui_status=$?
           echo "--- pm state at UI end ---" > analysis-run/pm-state.txt
