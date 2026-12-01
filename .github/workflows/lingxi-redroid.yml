@@ -189,9 +189,9 @@ jobs:
           fi
           # 修复 /data/data 符号链接（redroid 镜像疑似缺失 → installd 无法创建 App 数据目录
           # → App 无数据裸奔、协议/配置永远写不住，#8-#37 所有持久化失败的根因）
-          timeout 10 adb shell "ls -la /data/data 2>&1 | head -3" || true
-          timeout 10 adb shell "[ -d /data/data ] || { rm -rf /data/data 2>/dev/null; ln -s /data/user/0 /data/data; }" || true
-          timeout 10 adb shell "ls -la /data/data 2>&1 | head -3" || true
+          timeout 10 adb shell "ls -la /data/data 2>&1 | head -3" > analysis-run/data-symlink.txt 2>&1 || true
+          timeout 10 adb shell "[ -d /data/data ] || { rm -rf /data/data 2>/dev/null; ln -s /data/user/0 /data/data; }" >> analysis-run/data-symlink.txt 2>&1 || true
+          timeout 10 adb shell "ls -la /data/data 2>&1 | head -3" >> analysis-run/data-symlink.txt 2>&1 || true
           # DNS/SELinux（/data 全新，首次配置）
           timeout 10 adb shell setprop net.dns1 8.8.8.8 || true
           timeout 10 adb shell setprop net.dns2 8.8.8.8 || true
@@ -216,7 +216,15 @@ jobs:
             fi
             sleep 5
           done
-          sleep 10
+          # redroid 的 installd 无法创建 App 数据目录（/data/data 链接缺失）→ 手动创建（#8-#38 持久化根因）
+          APP_UID=$(adb -s 127.0.0.1:15555 shell "dumpsys package com.greenpoint.android.mc10086.activity" | grep -oE "userId=[0-9]+" | head -1 | cut -d= -f2 | tr -d '\r')
+          echo "app uid: $APP_UID"
+          if [ -n "$APP_UID" ]; then
+            adb -s 127.0.0.1:15555 shell "mkdir -p /data/user/0/com.greenpoint.android.mc10086.activity/shared_prefs /data/user/0/com.greenpoint.android.mc10086.activity/files /data/user/0/com.greenpoint.android.mc10086.activity/cache /data/user/0/com.greenpoint.android.mc10086.activity/databases /data/user/0/com.greenpoint.android.mc10086.activity/code_cache"
+            adb -s 127.0.0.1:15555 shell "chown -R $APP_UID:$APP_UID /data/user/0/com.greenpoint.android.mc10086.activity"
+            adb -s 127.0.0.1:15555 shell "chmod 771 /data/user/0/com.greenpoint.android.mc10086.activity"
+            adb -s 127.0.0.1:15555 shell "ls -la /data/user/0/com.greenpoint.android.mc10086.activity/" | head -8
+          fi
 
 
       - name: Checkpoint upload (pre-UI state)
