@@ -383,6 +383,23 @@ def main():
         nodes = dump_ui(out / dump_name)
         log_state(out, attempt, nodes)
 
+        # run #52：弹窗/登录分支会连续多轮返回 True，direct launch 永远排不到。
+        # 从第 4 轮起，每轮先顺手清一次弹窗，再直接拉起数字人 Activity。
+        if attempt >= 4 and digital_launches < len(DIGITAL_ACTIVITIES):
+            close_popups(nodes)
+            activity = DIGITAL_ACTIVITIES[digital_launches]
+            digital_launches += 1
+            if launch_digital_activity(activity, out):
+                probe, _ = wait_for(
+                    is_lingxi_page,
+                    timeout=20,
+                    interval=1,
+                    dump_path=out / f"digital-direct-{digital_launches}.xml",
+                )
+                if probe:
+                    break
+            continue
+
         # 1) 政策页由 App 通过 ACTION_VIEW 交给系统 WebView Browser Tester 打开。
         #    run #40 的脚本每次看到它就在 5 秒内 force-stop，页面/TLS 请求根本来不及完成；
         #    这里改为最多等待 35 秒，检测到政策正文就立即 BACK 返回 App。
@@ -517,21 +534,7 @@ def main():
         else:
             home_ready_rounds = 0
 
-        # 5.0) run #47：首页入口会强制登录或随轮播漂移，首页就绪后直接用
-        # am start 拉起数字人 Activity。两个候选名来自 assets/easygo.json 与 Manifest。
-        if attempt >= 2 and digital_launches < len(DIGITAL_ACTIVITIES):
-            activity = DIGITAL_ACTIVITIES[digital_launches]
-            digital_launches += 1
-            if launch_digital_activity(activity, out):
-                probe, _ = wait_for(
-                    is_lingxi_page,
-                    timeout=25,
-                    interval=1,
-                    dump_path=out / f"digital-direct-{digital_launches}.xml",
-                )
-                if probe:
-                    break
-            continue
+        # 5.0) direct launch 已前移到主循环顶部（run #53），此处不再重复尝试。
 
         # 5.1) AI 入口。未登录首页可能只暴露“移起AI”横幅，旧真机则是原生悬浮入口。
         entry = find_node(nodes, text="AI灵犀", contains=True)
