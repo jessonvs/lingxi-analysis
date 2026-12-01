@@ -66,6 +66,7 @@ jobs:
           mkdir -p ~/redroid-data
           docker run -itd --rm --privileged --network host \
             --memory=8g --memory-swap=8g --cpus=2 \
+            --log-driver json-file --log-opt max-size=20m --log-opt max-file=2 \
             -v ~/redroid-data:/data \
             --name lingxi \
             redroid/redroid:13.0.0-latest \
@@ -168,6 +169,7 @@ jobs:
           docker build -t redroid-spoofed ./spoof
           docker run -itd --rm --privileged --network host \
             --memory=8g --memory-swap=8g --cpus=2 \
+            --log-driver json-file --log-opt max-size=20m --log-opt max-file=2 \
             -v ~/redroid-data:/data \
             --name lingxi \
             redroid-spoofed \
@@ -235,6 +237,17 @@ jobs:
             sleep 5
           done
           sleep 10
+
+
+      - name: Checkpoint upload (pre-UI state)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lingxi-redroid-boot
+          path: |
+            analysis-run/*
+            spoof/Dockerfile
+          retention-days: 7
 
       - name: Start Frida server
         run: |
