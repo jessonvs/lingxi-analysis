@@ -522,7 +522,7 @@ def main():
 
         # 5.0) run #47：首页入口会强制登录或随轮播漂移，首页就绪后直接用
         # am start 拉起数字人 Activity。两个候选名来自 assets/easygo.json 与 Manifest。
-        if home_ready_rounds >= 1 and digital_launches < len(DIGITAL_ACTIVITIES):
+        if attempt >= 2 and digital_launches < len(DIGITAL_ACTIVITIES):
             activity = DIGITAL_ACTIVITIES[digital_launches]
             digital_launches += 1
             if launch_digital_activity(activity, out):
