@@ -235,11 +235,12 @@ def is_home_ready(nodes):
     return has_search and has_home
 
 
-def ai_entry_coordinate(nodes):
+def ai_entry_coordinate(nodes, variant=0):
     """真机首页的 AI灵犀是原生悬浮按钮，常不进入 UIAutomator 树。
 
-    用底栏“首页”节点反推位置：按钮中心位于底栏上方约 48px，避免把
-    720x1280 的物理分辨率与 720x1184 的内容区域混用。返回与节点相同的结构。
+    用底栏“首页”节点反推位置。variant 0：底栏上沿之上的悬浮球；
+    variant 1：底栏中央（真机上悬浮球与中间 tab 重叠）；
+    variant 2：底栏上沿再往上 60px。720x1280 分辨率。
     """
     home = find_node(nodes, desc="首页", contains=True) or find_node(nodes, text="首页", contains=True)
     if home is None:
@@ -248,16 +249,21 @@ def ai_entry_coordinate(nodes):
     screen_width = max((node["bounds"][2] for node in nodes), default=x2)
     center_x = screen_width // 2
     nav_top = y1
-    half = 44
+    if variant == 1:
+        box = (center_x - 44, nav_top + 20, center_x + 44, nav_top + 108)
+    elif variant == 2:
+        box = (center_x - 44, nav_top - 156, center_x + 44, nav_top - 68)
+    else:
+        box = (center_x - 44, nav_top - 96, center_x + 44, nav_top)
     return {
         "text": "",
-        "desc": "AI灵犀-coordinate-fallback",
+        "desc": f"AI灵犀-coordinate-fallback-{variant}",
         "rid": "",
         "class": "",
         "clickable": True,
         "checked": False,
         "enabled": True,
-        "bounds": (center_x - half, nav_top - 96, center_x + half, nav_top),
+        "bounds": box,
     }
 
 
@@ -527,9 +533,11 @@ def main():
             continue
 
         # 5) 首页就绪后连续观察几轮，再使用原生悬浮按钮坐标兜底。
-        if is_home_ready(nodes) and proxy_home_seen:
+        #    run #55：home_ready 不再要求 mitmproxy 里看到 home.html ——
+        #    12.1.2 的首页 H5 URL 可能不同，is_home_ready 的原生壳+底栏判断已足够。
+        if is_home_ready(nodes):
             if home_ready_rounds == 0:
-                print("[auto] home ready: home.html observed and native shell mounted")
+                print(f"[auto] home ready (proxy_home_seen={proxy_home_seen}) native shell mounted")
             home_ready_rounds += 1
         else:
             home_ready_rounds = 0
@@ -556,8 +564,35 @@ def main():
             time.sleep(4)
             break
 
+        # run #55：12.1.2 的 AI灵犀悬浮球与真机一致，是原生 View，可能不进
+        # UIAutomator 树。首页稳定 3 轮后，按三个变体位置逐个点击并验证；
+        # 点错（切到别的 tab/页面）时 BACK 回退，继续观察。
+        if entry is None and home_ready_rounds >= 3 and coordinate_taps < 3:
+            coordinate_taps += 1
+            cand = ai_entry_coordinate(nodes, variant=coordinate_taps - 1)
+            if cand:
+                tap_node(cand)
+                print(f"[auto] floating avatar coordinate tap {coordinate_taps}/3 at {cand['bounds']}")
+                time.sleep(4)
+                probe, _ = wait_for(
+                    is_lingxi_page,
+                    timeout=8,
+                    interval=1,
+                    dump_path=out / f"coord-tap-{coordinate_taps}.xml",
+                )
+                if probe:
+                    print(f"[auto] lingxi page opened via coordinate variant {coordinate_taps}")
+                    break
+                # 点错位置可能切换了 tab 或打开了页面，回退一次再继续观察
+                dump_after = dump_ui(out / f"coord-tap-after-{coordinate_taps}.xml")
+                if not is_home_ready(dump_after):
+                    adb("shell", "input", "keyevent", "4")
+                    time.sleep(2)
+                home_ready_rounds = 0
+                continue
+
         # run #46：首页内容会动态轮播/横滑，固定坐标会误点到“携号转入”等 H5。
-        # direct am start 已覆盖入口路径，这里不再使用坐标兜底。
+        # 坐标兜底已改为悬浮球定向尝试（见上），此处保留空轮观察。
         time.sleep(2)
 
     entry, nodes = wait_for(
