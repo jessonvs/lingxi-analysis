@@ -240,6 +240,25 @@ def ai_entry_coordinate(nodes):
     }
 
 
+def ai_tab_coordinate(nodes):
+    """首页右上角“AI尝鲜”标签的坐标兜底（run #44 截图确认）。"""
+    screen_width = max((node["bounds"][2] for node in nodes), default=720)
+    content_top = min((node["bounds"][1] for node in nodes), default=48)
+    center_x = screen_width - 52
+    center_y = content_top + 58
+    half_w, half_h = 52, 30
+    return {
+        "text": "AI尝鲜-coordinate-fallback",
+        "desc": "",
+        "rid": "",
+        "class": "",
+        "clickable": True,
+        "checked": False,
+        "enabled": True,
+        "bounds": (center_x - half_w, center_y - half_h, center_x + half_w, center_y + half_h),
+    }
+
+
 def screencap(path):
     path.write_bytes(
         subprocess.check_output(adb_prefix() + ["exec-out", "screencap", "-p"], timeout=30)
@@ -266,6 +285,19 @@ def log_state(out, attempt, nodes):
 
 
 def close_popups(nodes):
+    # run #44：首页弹出“切换至英文版”自定义 WebView 弹窗，UIAutomator 只导出
+    # 原生按钮壳：iv_top_close + btn_cancel(不再提醒) + btn_confirm(立即切换)。
+    # 优先点“不再提醒”，避免后续每轮重启都重复出现。
+    if find_node(nodes, rid="iv_top_close", contains=True):
+        cancel = (
+            find_node(nodes, rid="btn_cancel", contains=True)
+            or find_node(nodes, rid="iv_top_close", contains=True)
+        )
+        if cancel:
+            tap_node(cancel)
+            print("[auto] language switch popup dismissed")
+            time.sleep(1.5)
+            return True
     for node in nodes:
         label = node["desc"] or node["text"]
         rid = node["rid"]
@@ -323,6 +355,7 @@ def main():
     network_reloads = 0
     network_restarts = 0
     home_ready_rounds = 0
+    ai_tab_taps = 0
     coordinate_taps = 0
     for attempt in range(36):
         if time.time() > deadline:
@@ -391,6 +424,7 @@ def main():
             error_cutoff = device_epoch()
             start_app()
             home_ready_rounds = 0
+            ai_tab_taps = 0
             coordinate_taps = 0
             time.sleep(4)
             continue
@@ -417,6 +451,7 @@ def main():
                 network_restarts += 1
                 network_reloads = 0
                 home_ready_rounds = 0
+                ai_tab_taps = 0
                 coordinate_taps = 0
                 print("[auto] home network error, restarted app once")
                 time.sleep(8)
@@ -450,6 +485,8 @@ def main():
 
         # 5) 首页就绪后连续观察几轮，再使用原生悬浮按钮坐标兜底。
         if is_home_ready(nodes) and proxy_home_seen:
+            if home_ready_rounds == 0:
+                print("[auto] home ready: home.html observed and native shell mounted")
             home_ready_rounds += 1
         else:
             home_ready_rounds = 0
@@ -461,6 +498,10 @@ def main():
         if entry is None:
             entry = find_node(nodes, text="AI 灵犀", contains=True)
         if entry is None:
+            entry = find_node(nodes, text="AI尝鲜", contains=True)
+        if entry is None:
+            entry = find_node(nodes, desc="AI尝鲜", contains=True)
+        if entry is None:
             entry = find_node(nodes, text="移起AI", contains=True)
         if entry is None:
             entry = find_node(nodes, rid="cmcc_digital_ai_tab", contains=True)
@@ -470,18 +511,36 @@ def main():
             time.sleep(4)
             break
 
-        # 5.2) UIAutomator 常常只导出原生壳节点，看不到 WebView/悬浮按钮。
-        # 首页稳定 3 轮后点底栏正上方；点后立即验证聊天页，未打开则继续观察，
-        # 不把一次坐标 miss 当成终态。
+        # 5.2) UIAutomator 常常只导出原生壳节点，看不到 WebView 文本。run #44
+        # 截图确认右上角有“AI尝鲜”标签，先点该标签；未打开聊天页再尝试底部悬浮按钮。
+        if home_ready_rounds >= 2 and ai_tab_taps < 1:
+            entry = ai_tab_coordinate(nodes)
+            print(f"[auto] AI tab coordinate fallback: {entry['bounds']}")
+            tap_node(entry)
+            ai_tab_taps += 1
+            probe, _ = wait_for(
+                is_lingxi_page,
+                timeout=12,
+                interval=1,
+                dump_path=out / "lingxi-tab-probe.xml",
+            )
+            if probe:
+                break
+            continue
+
         if home_ready_rounds >= 3 and coordinate_taps < 2:
             entry = ai_entry_coordinate(nodes)
             if entry:
                 print(f"[auto] AI coordinate fallback tap {coordinate_taps + 1}/2: {entry['bounds']}")
                 tap_node(entry)
                 coordinate_taps += 1
-                time.sleep(4)
-                probe_nodes = dump_ui(out / "lingxi-coordinate-probe.xml")
-                if is_lingxi_page(probe_nodes):
+                probe, _ = wait_for(
+                    is_lingxi_page,
+                    timeout=12,
+                    interval=1,
+                    dump_path=out / "lingxi-coordinate-probe.xml",
+                )
+                if probe:
                     break
                 continue
         time.sleep(2)
