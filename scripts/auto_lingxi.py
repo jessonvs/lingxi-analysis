@@ -414,6 +414,7 @@ def main():
     coord_opened = False
     login_redirect_seen = False
     digital_launches = 0
+    app_restarts = 0
     for attempt in range(36):
         if time.time() > deadline:
             break
@@ -490,6 +491,21 @@ def main():
             time.sleep(4)
             continue
 
+        # 3.55) run #84：12.1.2 进程存活但 Activity 丢回桌面（"app idle" 4m10s 后
+        #       系统收走服务），pidof 仍在 → 上面的复活逻辑永远不触发，状态机在
+        #       launcher 上空转 25 轮直到超时。这里检测 top activity 不属于本包
+        #       （且不是政策 WebView——它已在上面 continue）就重新拉起。
+        top_act = current_activity()
+        if top_act and APP_PACKAGE not in top_act and app_restarts < 2 and attempt >= 4:
+            app_restarts += 1
+            print(f"[auto] app activity lost (top={top_act.strip()[:80]}), restart {app_restarts}/2")
+            start_app()
+            home_ready_rounds = 0
+            ai_tab_taps = 0
+            coordinate_taps = 0
+            time.sleep(6)
+            continue
+
         # 3.5) run #43：oauth/ordertoken 的宿主 DNS 瞬时失败后，首页 H5 会进入
         # “网络异常，请稍后重试”，且不会自动重试。先点重新加载；仍失败则仅重启
         # 一次 App，避免在错误页上耗尽全部 10 分钟预算。
@@ -544,14 +560,30 @@ def main():
         if login_page or close_login:
             # run #69：12.1.2 的登录页没有 login_close rid，必须用 BACK 退出，
             # 否则整轮都会停在登录页。记录拦截，回首页后继续找悬浮球。
+            # run #84：coord 兜底点击悬浮球位置命中的就是 LoginActivity。
+            # 先找 跳过/访客类按钮（若服务端给未登录放行），都没有再 BACK。
+            login_skip = (
+                find_node(nodes, text="跳过", contains=True)
+                or find_node(nodes, text="暂不登录", contains=True)
+                or find_node(nodes, text="稍后再说", contains=True)
+                or find_node(nodes, text="访客浏览", contains=True)
+                or find_node(nodes, text="先逛逛", contains=True)
+            )
             login_redirect_seen = True
             ai_tab_taps = 1
             coordinate_taps = 2
             home_ready_rounds = 0
+            if login_skip:
+                tap_node(login_skip)
+                print(f"[auto] login skipped via button: {login_skip['text']!r}")
+                time.sleep(3)
+                continue
             if close_login:
                 tap_node(close_login)
             else:
                 adb("shell", "input", "keyevent", "4")
+                # BACK 在 12.x 登录页会直接把 App 退到桌面（run #84：launcher），
+                # 靠 3.55 的 activity-lost 复活逻辑重新拉起。
             print("[auto] login page dismissed (back)")
             time.sleep(3)
             continue
