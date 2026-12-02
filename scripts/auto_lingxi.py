@@ -422,6 +422,12 @@ def main():
         nodes = dump_ui(out / dump_name)
         log_state(out, attempt, nodes)
 
+        # run #86：launcher 桌面节点里有 "WebView Browser Tester" 图标，
+        # 旧 webview_here 启发式把桌面误判成政策 WebView（等待 35s + BACK），
+        # 导致 activity-lost 复活逻辑永远走不到。top activity 提前取一次。
+        top_act = current_activity()
+        is_launcher = "launcher" in top_act.lower()
+
         # run #69：12.1.2 上直接拉起 DigitalPersionActivityNew 会被登录页拦截，
         # 而登录页没有 login_close rid，导致整轮卡死。12.x 首页本身有原生 AI灵犀
         # 悬浮球，改为只走首页坐标兜底，不再 direct launch。
@@ -429,7 +435,8 @@ def main():
         # 1) 政策页由 App 通过 ACTION_VIEW 交给系统 WebView Browser Tester 打开。
         #    run #40 的脚本每次看到它就在 5 秒内 force-stop，页面/TLS 请求根本来不及完成；
         #    这里改为最多等待 35 秒，检测到政策正文就立即 BACK 返回 App。
-        webview_here = (
+        #    run #86：launcher 上有 WebView Browser Tester 图标，is_launcher 时不算。
+        webview_here = not is_launcher and (
             find_node(nodes, text="Webpage not available", contains=True)
             or find_node(nodes, desc="About WebView", contains=True)
             or find_node(nodes, text="WebView Browser Tester", contains=True)
@@ -495,7 +502,7 @@ def main():
         #       系统收走服务），pidof 仍在 → 上面的复活逻辑永远不触发，状态机在
         #       launcher 上空转 25 轮直到超时。这里检测 top activity 不属于本包
         #       （且不是政策 WebView——它已在上面 continue）就重新拉起。
-        top_act = current_activity()
+        #       run #86：top_act 已在循环顶部取过。
         if top_act and APP_PACKAGE not in top_act and app_restarts < 2 and attempt >= 4:
             app_restarts += 1
             print(f"[auto] app activity lost (top={top_act.strip()[:80]}), restart {app_restarts}/2")
