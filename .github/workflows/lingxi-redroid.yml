@@ -394,14 +394,14 @@ jobs:
             warp-cli --accept-tos status || true
             echo "=== socks 40000 listener ==="
             ss -ltn | grep 40000 || echo "NO 40000 LISTENER"
-            # privoxy 以 privoxy 用户运行：mktemp 0600 读不了（#61），
-            # /home/runner/work 目录不可穿越（#62），放 /tmp 并 644
-            PRV_CONF="/tmp/privoxy-lingxi.cfg"
-            {
-              echo "listen-address 127.0.0.1:8081"
-              echo "forward-socks5t / 127.0.0.1:40000 ."
-            } > "$PRV_CONF"
-            chmod 644 "$PRV_CONF"
+            # run #63 根因：privoxy 的 AppArmor profile（usr.sbin.privoxy）限制可读路径，
+            # /tmp 配置直接 Permission denied（#61 的 0600、#62 的 home 路径同源）。
+            # 改为官方配置路径 /etc/privoxy/config，并卸载该 profile 兜底。
+            sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.privoxy 2>/dev/null || true
+            PRV_CONF="/etc/privoxy/config"
+            sudo cp -n "$PRV_CONF" "${PRV_CONF}.orig" 2>/dev/null || true
+            printf 'listen-address 127.0.0.1:8081\nforward-socks5t / 127.0.0.1:40000 .\n' | sudo tee "$PRV_CONF" >/dev/null
+            sudo chmod 644 "$PRV_CONF"
             cat "$PRV_CONF"
             nohup $(command -v privoxy) --no-daemon "$PRV_CONF" > analysis-run/privoxy.log 2>&1 &
             echo $! > privoxy.pid
@@ -418,6 +418,8 @@ jobs:
             if [ "$BRIDGE_OK" != "1" ]; then
               echo "FATAL: privoxy bridge failed"
               tail -20 analysis-run/privoxy.log || true
+              { sudo dmesg 2>/dev/null | grep -iE "apparmor|DENIED" | tail -20; sudo aa-status 2>/dev/null | head -20; } > analysis-run/apparmor.log 2>&1 || true
+              cat analysis-run/apparmor.log || true
               exit 1
             fi
             MITM_MODE_ARGS="--mode upstream:http://127.0.0.1:8081"
