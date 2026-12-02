@@ -390,19 +390,33 @@ jobs:
           MITM_MODE_ARGS=""
           if [ "${{ env.IPV6_MODE }}" = "warp-proxy" ]; then
             sudo apt-get install -y privoxy || sudo apt-get install -y privoxy
+            echo "=== warp status ==="
+            warp-cli --accept-tos status || true
+            echo "=== socks 40000 listener ==="
+            ss -ltn | grep 40000 || echo "NO 40000 LISTENER"
             PRV_CONF=$(mktemp)
             {
               echo "listen-address 127.0.0.1:8081"
               echo "forward-socks5t / 127.0.0.1:40000 ."
-              echo "toggle 1"
-              echo "enable-remote-http-toggle 1"
             } > "$PRV_CONF"
+            cat "$PRV_CONF"
             nohup $(command -v privoxy) --no-daemon "$PRV_CONF" > analysis-run/privoxy.log 2>&1 &
             echo $! > privoxy.pid
             sleep 3
-            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 --proxy http://127.0.0.1:8081 https://api64.ipify.org/ || true)
-            echo "privoxy->warp check: $code"
-            if [ "$code" != "200" ]; then echo "FATAL: privoxy bridge failed"; exit 1; fi
+            echo "=== privoxy.log ==="
+            cat analysis-run/privoxy.log || true
+            BRIDGE_OK=0
+            for i in 1 2 3 4; do
+              code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 --proxy http://127.0.0.1:8081 https://api64.ipify.org/ || true)
+              echo "privoxy->warp check $i: $code"
+              if [ "$code" = "200" ]; then BRIDGE_OK=1; break; fi
+              sleep 5
+            done
+            if [ "$BRIDGE_OK" != "1" ]; then
+              echo "FATAL: privoxy bridge failed"
+              tail -20 analysis-run/privoxy.log || true
+              exit 1
+            fi
             MITM_MODE_ARGS="--mode upstream:http://127.0.0.1:8081"
           fi
           # flow_detail=2 会记录 TLS/CONNECT 失败；run #40 的 -q 把 WebView 失败原因全吞了。
