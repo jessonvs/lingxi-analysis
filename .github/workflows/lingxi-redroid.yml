@@ -59,6 +59,24 @@ jobs:
           # binder 内核模块（缺失不致命：binderfs 内建时直接挂载即可）
           sudo apt-get install -y "linux-modules-extra-$(uname -r)" || echo "modules-extra unavailable (binderfs builtin fallback ok)"
 
+      - name: IPv6 capability check
+        run: |
+          # run #56 根因：ARM runner 的 IPv6 是随机分配的。10086 服务端 IPv6-only
+          # （v4 被地理屏蔽），无 IPv6 的 runner 整轮必败。在此快速失败（~35s），
+          # 由外层重新 dispatch 换 runner，避免浪费 10+ 分钟。
+          OK6=0
+          for i in 1 2 3; do
+            code=$(curl -6 -s -o /dev/null -w "%{http_code}" --max-time 10 https://api64.ipify.org/ || true)
+            echo "attempt $i: curl-6 api64.ipify.org -> $code"
+            if [ "$code" = "200" ]; then OK6=1; break; fi
+            sleep 2
+          done
+          if [ "$OK6" != "1" ]; then
+            echo "FATAL: runner has no IPv6 connectivity; 10086 API is IPv6-only. Re-dispatch to reroll runner."
+            exit 1
+          fi
+          echo "IPv6 address: $(curl -6 -s --max-time 10 https://api64.ipify.org/ || true)"
+
       - name: Enable binder
         run: |
           set -x
