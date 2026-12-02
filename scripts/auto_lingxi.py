@@ -480,7 +480,7 @@ def main():
     start_app()
     time.sleep(8)
 
-    deadline = time.time() + 1500  # 25 分钟总预算：含登录页填表+等待短信验证码（用户转发）
+    deadline = time.time() + 1680  # 28 分钟总预算：含登录页填表+等待短信验证码（run100 实测短信延迟可达 10-30 分钟）
 
     webview_seen_at = None
     webview_round = 0
@@ -727,7 +727,7 @@ def main():
                     )
                     if captcha:
                         print(f"[auto] WARNING: captcha suspected: text={captcha['text']!r} desc={captcha['desc']!r}")
-                    code = wait_sms_code(mark_seen=sms_seen_id, max_wait=540)
+                    code = wait_sms_code(mark_seen=sms_seen_id, max_wait=1050)
                     if code:
                         print(f"[auto] got sms code from repo: {code}")
                         # 重新 dump 找验证码输入框（发送后页面可能变化）
