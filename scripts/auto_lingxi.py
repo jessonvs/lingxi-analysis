@@ -243,12 +243,16 @@ def ai_entry_coordinate(nodes, variant=0):
     variant 2：底栏上沿再往上 60px。720x1280 分辨率。
     """
     home = find_node(nodes, desc="首页", contains=True) or find_node(nodes, text="首页", contains=True)
-    if home is None:
-        return None
-    x1, y1, x2, y2 = home["bounds"]
-    screen_width = max((node["bounds"][2] for node in nodes), default=x2)
-    center_x = screen_width // 2
-    nav_top = y1
+    if home is not None:
+        x1, y1, x2, y2 = home["bounds"]
+        screen_width = max((node["bounds"][2] for node in nodes), default=x2) or x2
+        center_x = screen_width // 2
+        nav_top = y1
+    else:
+        # run #69：12.1.2 首页 H5 加载中可能没有可读节点，用 720x1280 经验底栏位置兜底。
+        screen_width = max((node["bounds"][2] for node in nodes), default=720) or 720
+        center_x = screen_width // 2
+        nav_top = 1184
     if variant == 1:
         box = (center_x - 44, nav_top + 20, center_x + 44, nav_top + 108)
     elif variant == 2:
@@ -372,7 +376,7 @@ def main():
     start_app()
     time.sleep(8)
 
-    deadline = time.time() + 600  # 10 分钟总预算，防止 runner 被饿死（#20 教训）
+    deadline = time.time() + 780  # 13 分钟总预算，给首页悬浮球坐标兜底留时间
     webview_seen_at = None
     webview_round = 0
     network_reloads = 0
@@ -389,22 +393,9 @@ def main():
         nodes = dump_ui(out / dump_name)
         log_state(out, attempt, nodes)
 
-        # run #52：弹窗/登录分支会连续多轮返回 True，direct launch 永远排不到。
-        # 从第 4 轮起，每轮先顺手清一次弹窗，再直接拉起数字人 Activity。
-        if attempt >= 4 and digital_launches < len(DIGITAL_ACTIVITIES):
-            close_popups(nodes)
-            activity = DIGITAL_ACTIVITIES[digital_launches]
-            digital_launches += 1
-            if launch_digital_activity(activity, out):
-                probe, _ = wait_for(
-                    is_lingxi_page,
-                    timeout=20,
-                    interval=1,
-                    dump_path=out / f"digital-direct-{digital_launches}.xml",
-                )
-                if probe:
-                    break
-            continue
+        # run #69：12.1.2 上直接拉起 DigitalPersionActivityNew 会被登录页拦截，
+        # 而登录页没有 login_close rid，导致整轮卡死。12.x 首页本身有原生 AI灵犀
+        # 悬浮球，改为只走首页坐标兜底，不再 direct launch。
 
         # 1) 政策页由 App 通过 ACTION_VIEW 交给系统 WebView Browser Tester 打开。
         #    run #40 的脚本每次看到它就在 5 秒内 force-stop，页面/TLS 请求根本来不及完成；
@@ -518,15 +509,22 @@ def main():
             time.sleep(4)
             continue
         close_login = find_node(nodes, rid="login_close", contains=True)
-        if close_login:
-            # run #45：两个 AI 入口都强制跳登录页。记录拦截，返回首页后改走
-            # 直接拉起数字人 Activity 的路径，不再重复点入口造成登录死循环。
+        login_page = (
+            "LoginActivity" in activity
+            or find_node(nodes, text="欢迎登录中国移动", contains=True)
+        )
+        if login_page or close_login:
+            # run #69：12.1.2 的登录页没有 login_close rid，必须用 BACK 退出，
+            # 否则整轮都会停在登录页。记录拦截，回首页后继续找悬浮球。
             login_redirect_seen = True
             ai_tab_taps = 1
             coordinate_taps = 2
             home_ready_rounds = 0
-            tap_node(close_login)
-            print("[auto] login redirect seen; will try direct digital-person activity")
+            if close_login:
+                tap_node(close_login)
+            else:
+                adb("shell", "input", "keyevent", "4")
+            print("[auto] login page dismissed (back)")
             time.sleep(3)
             continue
         if close_popups(nodes):
@@ -567,7 +565,7 @@ def main():
         # run #55：12.1.2 的 AI灵犀悬浮球与真机一致，是原生 View，可能不进
         # UIAutomator 树。首页稳定 3 轮后，按三个变体位置逐个点击并验证；
         # 点错（切到别的 tab/页面）时 BACK 回退，继续观察。
-        if entry is None and home_ready_rounds >= 3 and coordinate_taps < 3:
+        if entry is None and (home_ready_rounds >= 2 or attempt >= 12) and coordinate_taps < 3:
             coordinate_taps += 1
             cand = ai_entry_coordinate(nodes, variant=coordinate_taps - 1)
             if cand:
