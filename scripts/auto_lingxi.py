@@ -656,8 +656,9 @@ def main():
         # 点错（切到别的 tab/页面）时 BACK 回退，继续观察。
         if entry is None and (home_ready_rounds >= 2 or attempt >= 8) and coordinate_taps < 3:
             coordinate_taps += 1
-            # run #73 截图显示：AI灵犀悬浮球中心≈(360,1072)，variant2 命中率最高
-            order = [2, 0, 1]
+            # run #90 截图校准：悬浮球虚拟形象中心≈(360,1140)，variant0（nav_top-96..1184，
+            # 中心 1136）最准；variant2(1072) 偏高打在间隔区。#84 就是 variant2 先打偏。
+            order = [0, 1, 2]
             cand = ai_entry_coordinate(nodes, variant=order[coordinate_taps - 1])
             if cand:
                 tap_node(cand)
