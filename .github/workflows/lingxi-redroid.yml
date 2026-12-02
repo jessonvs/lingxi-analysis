@@ -59,23 +59,42 @@ jobs:
           # binder 内核模块（缺失不致命：binderfs 内建时直接挂载即可）
           sudo apt-get install -y "linux-modules-extra-$(uname -r)" || echo "modules-extra unavailable (binderfs builtin fallback ok)"
 
-      - name: IPv6 capability check
+      - name: IPv6 capability (native or Cloudflare WARP proxy)
         run: |
-          # run #56 根因：ARM runner 的 IPv6 是随机分配的。10086 服务端 IPv6-only
-          # （v4 被地理屏蔽），无 IPv6 的 runner 整轮必败。在此快速失败（~35s），
-          # 由外层重新 dispatch 换 runner，避免浪费 10+ 分钟。
-          OK6=0
-          for i in 1 2 3; do
-            code=$(curl -6 -s -o /dev/null -w "%{http_code}" --max-time 10 https://api64.ipify.org/ || true)
-            echo "attempt $i: curl-6 api64.ipify.org -> $code"
-            if [ "$code" = "200" ]; then OK6=1; break; fi
-            sleep 2
+          # run #56-#59 根因：ARM runner 的 IPv6 是随机分配的（连续 4 个无 v6）。
+          # 10086 服务端 IPv6-only（v4 被地理屏蔽）。native 有 v6 直接用；
+          # 否则装 Cloudflare WARP（proxy 模式，SOCKS5:40000，不动系统路由、
+          # 不影响 runner agent 网络），用 privoxy 桥接成 HTTP 供 mitmproxy upstream。
+          check6() { curl -6 -s -o /dev/null -w "%{http_code}" --max-time 10 https://api64.ipify.org/ 2>/dev/null || true; }
+          if [ "$(check6)" = "200" ]; then
+            echo "runner has native IPv6: $(curl -6 -s --max-time 10 https://api64.ipify.org/ || true)"
+            echo "IPV6_MODE=native" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "no native IPv6; installing cloudflare-warp (proxy mode)"
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-main.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflareclient.com/ noble main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+          sudo apt-get update || { sleep 5; sudo apt-get update; }
+          sudo apt-get install -y cloudflare-warp
+          sudo systemctl start warp-svc 2>/dev/null || sudo service warp-svc start 2>/dev/null || true
+          sleep 3
+          warp-cli --accept-tos registration new 2>/dev/null || warp-cli --accept-tos register 2>/dev/null || true
+          warp-cli --accept-tos mode proxy 2>/dev/null || warp-cli --accept-tos set-mode proxy 2>/dev/null || true
+          warp-cli --accept-tos connect 2>/dev/null || true
+          sleep 5
+          SOCKS_OK=0
+          for i in $(seq 1 15); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 12 --socks5-hostname 127.0.0.1:40000 https://api64.ipify.org/ || true)
+            echo "warp socks attempt $i -> $code"
+            if [ "$code" = "200" ]; then SOCKS_OK=1; break; fi
+            sleep 4
           done
-          if [ "$OK6" != "1" ]; then
-            echo "FATAL: runner has no IPv6 connectivity; 10086 API is IPv6-only. Re-dispatch to reroll runner."
+          if [ "$SOCKS_OK" != "1" ]; then
+            echo "FATAL: WARP proxy IPv6 unavailable; re-dispatch to reroll runner"
             exit 1
           fi
-          echo "IPv6 address: $(curl -6 -s --max-time 10 https://api64.ipify.org/ || true)"
+          echo "WARP IPv6 address: $(curl -s --max-time 12 --socks5-hostname 127.0.0.1:40000 https://api64.ipify.org/ || true)"
+          echo "IPV6_MODE=warp-proxy" >> "$GITHUB_ENV"
 
       - name: Enable binder
         run: |
@@ -367,10 +386,34 @@ jobs:
         run: |
           mkdir -p analysis-run
           touch flows.mitm
+          # 无 native IPv6 时：mitmproxy 走 upstream 模式 → privoxy → WARP SOCKS5 → IPv6
+          MITM_MODE_ARGS=""
+          if [ "${{ env.IPV6_MODE }}" = "warp-proxy" ]; then
+            sudo apt-get install -y privoxy || sudo apt-get install -y privoxy
+            PRV_CONF=$(mktemp)
+            {
+              echo "listen-address 127.0.0.1:8081"
+              echo "forward-socks5t / 127.0.0.1:40000 ."
+              echo "toggle 1"
+              echo "enable-remote-http-toggle 1"
+            } > "$PRV_CONF"
+            nohup $(command -v privoxy) --no-daemon "$PRV_CONF" > analysis-run/privoxy.log 2>&1 &
+            echo $! > privoxy.pid
+            sleep 3
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 --proxy http://127.0.0.1:8081 https://api64.ipify.org/ || true)
+            echo "privoxy->warp check: $code"
+            if [ "$code" != "200" ]; then echo "FATAL: privoxy bridge failed"; exit 1; fi
+            MITM_MODE_ARGS="--mode upstream:http://127.0.0.1:8081"
+          fi
           # flow_detail=2 会记录 TLS/CONNECT 失败；run #40 的 -q 把 WebView 失败原因全吞了。
-          nohup mitmdump --listen-host 0.0.0.0 --listen-port 8080 --set ssl_insecure=true --set flow_detail=2 -w flows.mitm > mitmproxy.log 2>&1 &
+          nohup mitmdump $MITM_MODE_ARGS --listen-host 0.0.0.0 --listen-port 8080 --set ssl_insecure=true --set flow_detail=2 -w flows.mitm > mitmproxy.log 2>&1 &
           echo $! > mitmproxy.pid
           sleep 2
+          # 验证 mitmproxy 全链路（含 upstream）可达 10086
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 --proxy http://127.0.0.1:8080 http://h.app.coc.10086.cn/ngpsie/psiesso/oauth/ordertoken || true)
+          echo "mitmproxy chain check: $code"
+          if [ "$code" = "000" ]; then echo "FATAL: mitmproxy chain cannot reach 10086"; exit 1; fi
+          true
 
       - name: Trust mitmproxy CA for WebView
         run: |
