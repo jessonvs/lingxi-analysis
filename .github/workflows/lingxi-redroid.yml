@@ -616,9 +616,11 @@ jobs:
       - name: Build slim diagnostics bundle
         if: always()
         run: |
-          # 单个 tar.gz：纯文本诊断（大文件截断），绕开 Tabbit page.fetch 8MB 下载限制
+          # 单个 tar.gz：纯文本诊断（大文件截断），绕开 Tabbit page.fetch 8MB 下载限制。
+          # 注意：flows.mitm 是全量二进制抓包（正常链路下几十 MB），绝不能放进 bundle；
+          # 诊断只需 URL 清单 → flows-slim.json（method/url/status，无 body）。
           mkdir -p /tmp/diag
-          for f in analysis-run/*.log analysis-run/*.txt analysis-run/*.xml analysis-run/*.json; do
+          for f in analysis-run/*.log analysis-run/*.txt analysis-run/*.xml; do
             [ -f "$f" ] || continue
             base=$(basename "$f")
             case "$base" in
@@ -628,7 +630,20 @@ jobs:
               *) cp "$f" "/tmp/diag/$base" ;;
             esac
           done
-          cp flows.mitm /tmp/diag/flows.mitm 2>/dev/null || true
+          if [ -f analysis-run/flows.json ]; then
+            python3 - <<'PYSLIM'
+          import json
+          try:
+              with open("analysis-run/flows.json") as f:
+                  d = json.load(f)
+              slim = [{"m": x.get("method"), "u": x.get("url"), "s": x.get("status_code")} for x in d]
+              with open("/tmp/diag/flows-slim.json", "w") as f:
+                  json.dump(slim, f)
+              print("flows-slim entries:", len(slim))
+          except Exception as e:
+              print("flows slim ERR:", e)
+          PYSLIM
+          fi
           [ -f mitmproxy.log ] && cp mitmproxy.log /tmp/diag/ || true
           tar -czf diag-bundle.tar.gz -C /tmp diag
           ls -lh diag-bundle.tar.gz || true
