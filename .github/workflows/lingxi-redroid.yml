@@ -72,7 +72,46 @@ jobs:
             echo "IPV6_MODE=native" >> "$GITHUB_ENV"
             exit 0
           fi
-          echo "no native IPv6; installing cloudflare-warp (proxy mode)"
+          echo "no native IPv6; trying wgcf+wireguard scoped route (run #80-#82: warp-cli registration 在数据中心 IP 上不可靠)"
+          WG_OK=0
+          ARCH=$(dpkg --print-architecture)
+          WGCF_VER="2.2.22"
+          curl -fsSL -o /tmp/wgcf "https://github.com/ViRb3/wgcf/releases/download/v${WGCF_VER}/wgcf_${WGCF_VER}_linux_${ARCH}" || true
+          if [ -s /tmp/wgcf ]; then
+            chmod +x /tmp/wgcf
+            (cd /tmp && /tmp/wgcf register --accept-tos) && (cd /tmp && /tmp/wgcf update) && (cd /tmp && /tmp/wgcf generate) || true
+            if [ -s /tmp/wgcf-profile.conf ]; then
+              # 剥掉 DNS 行（避免 wg-quick 改 runner 的 resolvectl）；Table=off 不动默认路由
+              sudo apt-get install -y wireguard-tools >/dev/null 2>&1 || sudo apt-get install -y wireguard-tools
+              grep -v '^DNS' /tmp/wgcf-profile.conf | sed 's/^Table = off$/Table = off/' | sudo tee /etc/wireguard/warp-scope.conf >/dev/null
+              if ! grep -q '^Table' /etc/wireguard/warp-scope.conf; then
+                echo "Table = off" | sudo tee -a /etc/wireguard/warp-scope.conf >/dev/null
+              fi
+              sudo wg-quick up warp-scope || true
+              sleep 3
+              if sudo wg show warp-scope 2>/dev/null | grep -q "latest handshake"; then
+                # 只把 10086 的 v6 前缀路由进隧道，默认路由与 runner agent 完全不受影响
+                sudo ip -6 route replace 2409:8080::/32 dev warp-scope 2>/dev/null || sudo ip -6 route replace 2409:8080::/32 dev wg0 || true
+                V6TEST=0
+                for i in 1 2 3 4 5; do
+                  code=$(curl -6 -s -o /dev/null -w "%{http_code}" --max-time 15 https://h.app.coc.10086.cn/ || true)
+                  echo "wgcf scoped v6 test $i -> $code"
+                  if [ "$code" != "000" ] && [ -n "$code" ]; then V6TEST=1; break; fi
+                  sleep 5
+                done
+                if [ "$V6TEST" = "1" ]; then
+                  echo "wgcf+wireguard scoped route OK (2409:8080::/32 via tunnel)"
+                  echo "IPV6_MODE=wg-scoped" >> "$GITHUB_ENV"
+                  WG_OK=1
+                fi
+              fi
+              if [ "$WG_OK" != "1" ]; then
+                sudo wg-quick down warp-scope || true
+              fi
+            fi
+          fi
+          if [ "$WG_OK" = "1" ]; then exit 0; fi
+          echo "wgcf path failed or skipped; falling back to cloudflare-warp proxy mode"
           curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-main.gpg
           echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflareclient.com/ noble main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
           sudo apt-get update || { sleep 5; sudo apt-get update; }
@@ -243,12 +282,7 @@ jobs:
           timeout 10 adb shell setprop net.dns2 8.8.8.8 || true
           timeout 10 adb shell ndc resolver setnetdns 1 "" 8.8.8.8 1.1.1.1 || true
           timeout 10 adb shell settings put global private_dns_mode off || true
-          timeout 10 adb shell setenforce 0
-          # run #73：首页悬浮球/数字人动画会让 uiautomator dump 等不到 idle，
-          # 关掉动画提升 dump 成功率（dump 失败时脚本改用截图+焦点+代理日志判定）。
-          timeout 10 adb shell settings put global window_animation_scale 0
-          timeout 10 adb shell settings put global transition_animation_scale 0
-          timeout 10 adb shell settings put global animator_duration_scale 0 || true
+          timeout 10 adb shell setenforce 0 || true
 
       - name: Spoof device props and cold boot
         run: |
