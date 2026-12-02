@@ -386,40 +386,158 @@ jobs:
         run: |
           mkdir -p analysis-run
           touch flows.mitm
-          # 无 native IPv6 时：mitmproxy 走 upstream 模式 → privoxy → WARP SOCKS5 → IPv6
+          # 无 native IPv6 时：mitmproxy 走 upstream 模式 → Python HTTP→SOCKS5 桥 → WARP → IPv6
+          # privoxy 已判死：降权到 privoxy 用户后连 /tmp 644 配置都读不了
+          # （Permission denied，#61/#62/#63 同点失败），且 /home/runner/work 不可穿越（#62）。
+          # 改用与 mitmproxy 同用户运行的 stdlib 桥：零系统包、零权限问题。
           MITM_MODE_ARGS=""
           if [ "${{ env.IPV6_MODE }}" = "warp-proxy" ]; then
-            sudo apt-get install -y privoxy || sudo apt-get install -y privoxy
             echo "=== warp status ==="
             warp-cli --accept-tos status || true
             echo "=== socks 40000 listener ==="
             ss -ltn | grep 40000 || echo "NO 40000 LISTENER"
-            # run #63 根因：privoxy 的 AppArmor profile（usr.sbin.privoxy）限制可读路径，
-            # /tmp 配置直接 Permission denied（#61 的 0600、#62 的 home 路径同源）。
-            # 改为官方配置路径 /etc/privoxy/config，并卸载该 profile 兜底。
-            sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.privoxy 2>/dev/null || true
-            PRV_CONF="/etc/privoxy/config"
-            sudo cp -n "$PRV_CONF" "${PRV_CONF}.orig" 2>/dev/null || true
-            printf 'listen-address 127.0.0.1:8081\nforward-socks5t / 127.0.0.1:40000 .\n' | sudo tee "$PRV_CONF" >/dev/null
-            sudo chmod 644 "$PRV_CONF"
-            cat "$PRV_CONF"
-            nohup $(command -v privoxy) --no-daemon "$PRV_CONF" > analysis-run/privoxy.log 2>&1 &
-            echo $! > privoxy.pid
-            sleep 3
-            echo "=== privoxy.log ==="
-            cat analysis-run/privoxy.log || true
+            cat > /tmp/socks_bridge.py <<'BRIDGE_EOF'
+          #!/usr/bin/env python3
+          # HTTP proxy that forwards every connection through a SOCKS5 upstream (WARP).
+          import socket
+          import struct
+          import select
+          import threading
+
+          SOCKS = ("127.0.0.1", 40000)
+          LISTEN = ("127.0.0.1", 8081)
+
+          def recv_exact(sock, n):
+              buf = b""
+              while len(buf) < n:
+                  got = sock.recv(n - len(buf))
+                  if not got:
+                      raise RuntimeError("socks stream short read")
+                  buf += got
+              return buf
+
+          def socks5_connect(host, port):
+              s = socket.create_connection(SOCKS, timeout=20)
+              s.settimeout(20)
+              s.sendall(b"\x05\x01\x00")
+              if recv_exact(s, 2) != b"\x05\x00":
+                  raise RuntimeError("socks greeting failed")
+              addr = host.encode()
+              s.sendall(b"\x05\x01\x00\x03" + bytes([len(addr)]) + addr + struct.pack(">H", port))
+              resp = recv_exact(s, 4)
+              if resp[1] != 0:
+                  raise RuntimeError("socks connect failed: %r" % resp)
+              atyp = resp[3]
+              if atyp == 1:
+                  recv_exact(s, 4 + 2)
+              elif atyp == 4:
+                  recv_exact(s, 16 + 2)
+              else:
+                  ln = recv_exact(s, 1)[0]
+                  recv_exact(s, ln + 2)
+              s.settimeout(None)
+              return s
+
+          def parse_target(t):
+              default = 80
+              if b"://" in t:
+                  scheme, t = t.split(b"://", 1)
+                  if scheme != b"http":
+                      default = 443
+              t = t.split(b"/", 1)[0]
+              if b"@" in t:
+                  t = t.rsplit(b"@", 1)[1]
+              if b":" in t:
+                  h, p = t.rsplit(b":", 1)
+                  try:
+                      return h.decode(), int(p)
+                  except ValueError:
+                      return None, None
+              return t.decode(), default
+
+          def pipe(a, b):
+              pair = (a, b)
+              try:
+                  while True:
+                      r, _, x = select.select(pair, [], pair, 120)
+                      if x or not r:
+                          return
+                      for s in r:
+                          d = s.recv(65536)
+                          if not d:
+                              return
+                          (pair[1] if s is pair[0] else pair[0]).sendall(d)
+              except OSError:
+                  pass
+
+          def handle(client):
+              try:
+                  client.settimeout(60)
+                  data = b""
+                  while b"\r\n\r\n" not in data:
+                      chunk = client.recv(8192)
+                      if not chunk:
+                          return
+                      data += chunk
+                      if len(data) > 131072:
+                          return
+                  head, rest = data.split(b"\r\n\r\n", 1)
+                  lines = head.split(b"\r\n")
+                  m = lines[0].split(b" ")
+                  if len(m) < 3:
+                      return
+                  host, port = parse_target(m[1])
+                  if host is None:
+                      client.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                      return
+                  upstream = socks5_connect(host, port)
+                  if m[0] == b"CONNECT":
+                      client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                      pipe(client, upstream)
+                  else:
+                      raw = m[1]
+                      if b"://" in raw:
+                          raw = raw.split(b"://", 1)[1]
+                      slash = raw.find(b"/")
+                      path = raw[slash:] if slash != -1 else b"/"
+                      lines[0] = m[0] + b" " + path + b" " + m[2]
+                      upstream.sendall(b"\r\n".join(lines) + b"\r\n\r\n" + rest)
+                      pipe(client, upstream)
+              except Exception:
+                  try:
+                      client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+                  except OSError:
+                      pass
+              finally:
+                  try:
+                      client.close()
+                  except OSError:
+                      pass
+
+          srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+          srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          srv.bind(LISTEN)
+          srv.listen(128)
+          print("socks_bridge listening on %s:%d -> socks5 %s:%d" % (LISTEN[0], LISTEN[1], SOCKS[0], SOCKS[1]), flush=True)
+          while True:
+              c, _ = srv.accept()
+              threading.Thread(target=handle, args=(c,), daemon=True).start()
+          BRIDGE_EOF
+            nohup python3 /tmp/socks_bridge.py > analysis-run/socks-bridge.log 2>&1 &
+            echo $! > socks-bridge.pid
+            sleep 2
+            echo "=== socks-bridge.log ==="
+            cat analysis-run/socks-bridge.log || true
             BRIDGE_OK=0
-            for i in 1 2 3 4; do
+            for i in 1 2 3 4 5; do
               code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 --proxy http://127.0.0.1:8081 https://api64.ipify.org/ || true)
-              echo "privoxy->warp check $i: $code"
+              echo "bridge->warp check $i: $code"
               if [ "$code" = "200" ]; then BRIDGE_OK=1; break; fi
               sleep 5
             done
             if [ "$BRIDGE_OK" != "1" ]; then
-              echo "FATAL: privoxy bridge failed"
-              tail -20 analysis-run/privoxy.log || true
-              { sudo dmesg 2>/dev/null | grep -iE "apparmor|DENIED" | tail -20; sudo aa-status 2>/dev/null | head -20; } > analysis-run/apparmor.log 2>&1 || true
-              cat analysis-run/apparmor.log || true
+              echo "FATAL: python socks bridge failed"
+              cat analysis-run/socks-bridge.log || true
               exit 1
             fi
             MITM_MODE_ARGS="--mode upstream:http://127.0.0.1:8081"
