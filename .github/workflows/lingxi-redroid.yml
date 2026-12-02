@@ -9,6 +9,10 @@ on:
         description: "APK 下载直链"
         required: false
         default: "https://github.com/jessonvs/lingxi-analysis/releases/download/v1.0.0/ChinaMobile_11.9.5_119500.apk"
+      apk_parts_base:
+        description: "分片 APK 基础 URL（非空则下载 .part0-.part6 拼回 app.apk，web 上传限制 25MB/文件）"
+        required: false
+        default: ""
       frida_version:
         description: "Frida 版本"
         required: false
@@ -205,8 +209,22 @@ jobs:
 
       - name: Download APK
         run: |
-          curl -fL --retry 3 "${{ inputs.apk_url }}" -o app.apk
+          if [ -n "${{ inputs.apk_parts_base }}" ]; then
+            : > app.apk
+            for i in 0 1 2 3 4 5 6; do
+              curl -fL --retry 5 --retry-delay 3 --connect-timeout 20 \
+                "${{ inputs.apk_parts_base }}$i" -o "app.apk.part$i"
+            done
+            cat app.apk.part0 app.apk.part1 app.apk.part2 app.apk.part3 \
+              app.apk.part4 app.apk.part5 app.apk.part6 > app.apk
+            rm -f app.apk.part*
+          else
+            curl -fL --retry 3 "${{ inputs.apk_url }}" -o app.apk
+          fi
           ls -lh app.apk
+          # 拼接完整性校验：能读到 zip 中央目录（在文件末尾）即说明没有缺片
+          python -c "import zipfile; z=zipfile.ZipFile('app.apk'); names=z.namelist(); print('zip ok, entries:', len(names))"
+          md5sum app.apk || true
 
       - name: Install APK
         run: |
