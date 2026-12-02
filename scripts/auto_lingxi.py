@@ -10,6 +10,9 @@ from pathlib import Path
 SERIAL = os.getenv("ADB_SERIAL", "")
 APP_PACKAGE = "com.greenpoint.android.mc10086.activity"
 START_ACTIVITY = "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity"
+# run #91：用户提供测试手机号，走短信验证码登录（agent 把验证码以 commit
+# message "sms XXXXXX" 提交进 repo，wait_sms_code 轮询 atom feed 读取）。
+PHONE_NUMBER = "15233761772"
 # run #45：首页“AI尝鲜”和底部“点我~”都会强制跳登录页。首页入口包含登录拦截，
 # 直接拉起数字人 Activity 可绕开该拦截；activity 名来自 assets/easygo.json。
 DIGITAL_ACTIVITIES = (
@@ -584,9 +587,11 @@ def main():
         #       launcher 上空转 25 轮直到超时。这里检测 top activity 不属于本包
         #       （且不是政策 WebView——它已在上面 continue）就重新拉起。
         #       run #86：top_act 已在循环顶部取过。
-        if top_act and APP_PACKAGE not in top_act and app_restarts < 2 and attempt >= 4:
+        # run #91：上限 2 不够——球点登录页被 BACK 后盲页 BACK 又退到桌面，
+        # 两次额度用完就卡在 launcher 空转到超时。
+        if top_act and APP_PACKAGE not in top_act and app_restarts < 4 and attempt >= 4:
             app_restarts += 1
-            print(f"[auto] app activity lost (top={top_act.strip()[:80]}), restart {app_restarts}/2")
+            print(f"[auto] app activity lost (top={top_act.strip()[:80]}), restart {app_restarts}/4")
             start_app()
             home_ready_rounds = 0
             ai_tab_taps = 0
@@ -646,69 +651,114 @@ def main():
             or find_node(nodes, text="欢迎登录中国移动", contains=True)
         )
         if login_page or close_login:
-            # run #90 截图确认：AI灵犀入口需要登录。用户已提供手机号，走短信验证码：
-            # 登录页出现时截图留证 → 填手机号 → 获取验证码 → 轮询 atom feed 等
-            # agent 提交的 "sms XXXXXX" → 填验证码 → 点登录。
-            # 登录页若也是 0 节点（同款反自动化），只截图侦察不盲点。
+            # run #91 实锤：点悬浮球 → LoginActivity，登录页 uiautomator 完全可见
+            # （coord-tap-1.xml：user_phoneno_edt / login_checksms_btn / 协议勾选框
+            # 全在树上）。流程：填手机号 → 回读校验号码进框且"获取验证码"已 enabled
+            # （初始 disabled，点了也白点）→ 勾选协议 → 点获取验证码 → 轮询 atom
+            # 等 agent 提交 "sms XXXXXX" → 填码 → 点登录。
             login_redirect_seen = True
             ai_tab_taps = 1
-            coordinate_taps = 2
+            coordinate_taps = 0
             home_ready_rounds = 0
             screencap(out / f"login-page-{attempt}.png")
             dump_ui(out / f"login-page-{attempt}.xml")  # 留证：登录页 XML 原文进 diag bundle
             phone_node = (
-                find_node(nodes, text="请输入手机号", contains=True)
+                find_node(nodes, rid="user_phoneno_edt", contains=True)
                 or find_node(nodes, text="手机号", contains=True)
                 or find_node(nodes, desc="手机号", contains=True)
-                or find_node(nodes, text="Phone", contains=True)
             )
             send_node = (
-                find_node(nodes, text="获取验证码", contains=True)
+                find_node(nodes, rid="login_checksms_btn", contains=True)
+                or find_node(nodes, text="获取验证码", contains=True)
                 or find_node(nodes, text="获取短信验证码", contains=True)
                 or find_node(nodes, text="发送验证码", contains=True)
                 or find_node(nodes, text="点击获取", contains=True)
             )
             if phone_node and send_node and not sms_login_done:
-                sms_login_done = True
-                sms_seen_id = atom_head_id()
                 tap_node(phone_node)
                 time.sleep(1.2)
-                adb("shell", "input", "text", "15233761772")
+                adb("shell", "input", "text", PHONE_NUMBER)
                 time.sleep(1.5)
-                tap_node(send_node)
-                print("[auto] phone entered, sms code requested; polling atom for 'sms XXXXXX' (user will relay)")
-                code = wait_sms_code(mark_seen=sms_seen_id, max_wait=540)
-                if code:
-                    print(f"[auto] got sms code from repo: {code}")
-                    # 重新 dump 找验证码输入框（发送后页面可能变化）
-                    nodes = dump_ui(out / "login-code.xml")
-                    code_node = (
-                        find_node(nodes, text="验证码", contains=True)
-                        or find_node(nodes, desc="验证码", contains=True)
-                        or find_node(nodes, text="请输入验证码", contains=True)
+                # 回读校验：号码必须已进框，且"获取验证码"从 disabled 变 enabled
+                typed = dump_ui(out / "login-phone-typed.xml")
+                typed_phone = (
+                    find_node(typed, rid="user_phoneno_edt", contains=True)
+                    or find_node(typed, text=PHONE_NUMBER, contains=True)
+                    or phone_node  # 回读失败时退回旧节点
+                )
+                typed_send = (
+                    find_node(typed, rid="login_checksms_btn", contains=True)
+                    or send_node
+                )
+                number_ok = PHONE_NUMBER in (typed_phone["text"] or "")
+                button_ok = bool(typed_send["enabled"])
+                print(f"[auto] login form check: number_ok={number_ok} button_ok={button_ok}")
+                if number_ok and button_ok:
+                    agree = (
+                        find_node(typed, rid="iv_service_protocol_check", contains=True)
+                        or find_node(typed, desc="未勾选", contains=True)
                     )
-                    if code_node:
-                        tap_node(code_node)
-                        time.sleep(1.2)
-                        adb("shell", "input", "text", code)
-                        time.sleep(1.5)
-                        login_btn = (
-                            find_node(nodes, text="登录", contains=True)
-                            or find_node(nodes, desc="登录", contains=True)
+                    if agree:
+                        tap_node(agree)
+                        print("[auto] service agreement checked")
+                        time.sleep(1)
+                    tap_node(typed_send)
+                    sms_login_done = True
+                    sms_seen_id = atom_head_id()
+                    print("[auto] phone entered, sms code requested; polling atom for 'sms XXXXXX' (user will relay)")
+                    time.sleep(4)
+                    # 留证：运营商风控可能弹滑块/图形验证码，截图+XML 取证
+                    screencap(out / "login-after-send.png")
+                    after = dump_ui(out / "login-after-send.xml")
+                    captcha = (
+                        find_node(after, text="滑块", contains=True)
+                        or find_node(after, text="拖动", contains=True)
+                        or find_node(after, text="安全验证", contains=True)
+                    )
+                    if captcha:
+                        print(f"[auto] WARNING: captcha suspected: text={captcha['text']!r} desc={captcha['desc']!r}")
+                    code = wait_sms_code(mark_seen=sms_seen_id, max_wait=540)
+                    if code:
+                        print(f"[auto] got sms code from repo: {code}")
+                        # 重新 dump 找验证码输入框（发送后页面可能变化）
+                        nodes = dump_ui(out / "login-code.xml")
+                        code_node = (
+                            find_node(nodes, rid="user_login_smspassword_edt", contains=True)
+                            or find_node(nodes, text="验证码", contains=True)
+                            or find_node(nodes, desc="验证码", contains=True)
                         )
-                        if login_btn:
-                            tap_node(login_btn)
-                        else:
-                            adb("shell", "input", "keyevent", "66")  # ENTER 提交
-                        print("[auto] sms code submitted; continuing state machine")
-                        time.sleep(6)
-                        continue
-                    else:
+                        if code_node:
+                            tap_node(code_node)
+                            time.sleep(1.2)
+                            adb("shell", "input", "text", code)
+                            time.sleep(1.5)
+                            login_btn = (
+                                find_node(nodes, rid="one_key_login_btn", contains=True)
+                                or find_node(nodes, desc="登录", contains=True)
+                                or find_node(nodes, text="登录", contains=True)
+                            )
+                            if login_btn:
+                                tap_node(login_btn)
+                            else:
+                                adb("shell", "input", "keyevent", "66")  # ENTER 提交
+                            print("[auto] sms code submitted; continuing state machine")
+                            time.sleep(8)
+                            continue
                         print("[auto] no code input node found; screencapped login-code state")
                         screencap(out / "login-code-blind.png")
                         time.sleep(2)
-                else:
-                    print("[auto] sms code wait timed out")
+                    else:
+                        print("[auto] sms code wait timed out")
+                        # 让出登录页；sms_login_done 已置位，防止重复请求验证码
+                        adb("shell", "input", "keyevent", "4")
+                        time.sleep(2)
+                    continue
+                # 号码/按钮未就绪：不置 sms_login_done，下一轮重新填表重试
+                time.sleep(2)
+                continue
+            if sms_login_done:
+                # 验证码已请求过、还没轮询到 / 登录处理中：原地等待，不关登录页
+                time.sleep(3)
                 continue
             login_skip = (
                 find_node(nodes, text="跳过", contains=True)
@@ -717,66 +767,17 @@ def main():
                 or find_node(nodes, text="访客浏览", contains=True)
                 or find_node(nodes, text="先逛逛", contains=True)
             )
-            if phone_node and not send_node and not sms_login_done:
-                # 有手机号框但没看到"获取验证码"文案：先填手机号再重新 dump 找发送按钮
-                sms_login_done = True
-                sms_seen_id = atom_head_id()
-                tap_node(phone_node)
-                time.sleep(1.2)
-                adb("shell", "input", "text", "15233761772")
-                time.sleep(1.5)
-                nodes = dump_ui(out / "login-after-phone.xml")
-                screencap(out / "login-after-phone.png")
-                send_node = (
-                    find_node(nodes, text="获取验证码", contains=True)
-                    or find_node(nodes, text="获取短信验证码", contains=True)
-                    or find_node(nodes, text="发送验证码", contains=True)
-                    or find_node(nodes, text="点击获取", contains=True)
-                )
-                if send_node:
-                    tap_node(send_node)
-                    print("[auto] sms code requested (second pass); polling atom")
-                    code = wait_sms_code(mark_seen=sms_seen_id, max_wait=540)
-                    if code:
-                        print(f"[auto] got sms code from repo: {code}")
-                        nodes = dump_ui(out / "login-code.xml")
-                        code_node = (
-                            find_node(nodes, text="验证码", contains=True)
-                            or find_node(nodes, desc="验证码", contains=True)
-                            or find_node(nodes, text="请输入验证码", contains=True)
-                        )
-                        if code_node:
-                            tap_node(code_node)
-                            time.sleep(1.2)
-                            adb("shell", "input", "text", code)
-                            time.sleep(1.5)
-                            login_btn = (
-                                find_node(nodes, text="登录", contains=True)
-                                or find_node(nodes, desc="登录", contains=True)
-                            )
-                            if login_btn:
-                                tap_node(login_btn)
-                            else:
-                                adb("shell", "input", "keyevent", "66")
-                            print("[auto] sms code submitted; continuing state machine")
-                            time.sleep(6)
-                            continue
-                        else:
-                            screencap(out / "login-code-blind.png")
-                            print("[auto] no code input node found")
-                time.sleep(2)
-                continue
             if login_skip:
                 tap_node(login_skip)
                 print(f"[auto] login skipped via button: {login_skip['text']!r}")
                 time.sleep(3)
                 continue
-            if close_login:
-                tap_node(close_login)
-            elif attempt >= 3:
-                # 登录页 0 节点（盲页）只截图侦察；连着几轮都盲才 BACK，
-                # 给"下次复活后重新 dump"留机会，避免干扰填表。
-                adb("shell", "input", "keyevent", "4")
+            if attempt >= 6:
+                # 登录页持续无法交互（盲页/变体页）才退出；正常表单页不走这里
+                if close_login:
+                    tap_node(close_login)
+                else:
+                    adb("shell", "input", "keyevent", "4")
                 print("[auto] login page dismissed (back)")
             time.sleep(3)
             continue
@@ -851,10 +852,19 @@ def main():
                     print(f"[auto] lingxi page opened via coordinate variant {coordinate_taps}")
                     coord_opened = True
                     break
-                # 只有确认已经离开首页时才回退，避免把刚打开的灵犀页/半开页面关掉
-                if focus_low.strip() and "apptabfragment" not in focus_low and "digital" not in focus_low:
+                # 只有确认已经离开首页时才回退，避免把刚打开的灵犀页/半开页面关掉。
+                # run #91：点球被登录拦截是正常路径，LoginActivity 必须保留给登录块
+                # 处理，绝不能 BACK——旧逻辑把它当"点错"关掉，短信从未发出。
+                if (
+                    focus_low.strip()
+                    and "apptabfragment" not in focus_low
+                    and "digital" not in focus_low
+                    and "login" not in focus_low
+                ):
                     adb("shell", "input", "keyevent", "4")
                     time.sleep(2)
+                elif "login" in focus_low:
+                    print("[auto] coordinate tap reached LoginActivity; login block will handle it")
                 home_ready_rounds = 0
                 continue
 
