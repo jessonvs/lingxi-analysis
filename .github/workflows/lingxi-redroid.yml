@@ -617,21 +617,32 @@ jobs:
         if: always()
         run: |
           # 单个 tar.gz：纯文本诊断（大文件截断），绕开 Tabbit page.fetch 8MB 下载限制。
-          # 注意：flows.mitm 是全量二进制抓包（正常链路下几十 MB），绝不能放进 bundle；
-          # 诊断只需 URL 清单 → flows-slim.json（method/url/status，无 body）。
+          # flows.mitm 绝不打包（几十 MB 二进制）；App 跑起来后 state XML 每个几百 KB，
+          # 只留最后 3 个 state 快照 + 关键节点；mitmproxy.log 截尾；flows 只留 URL 清单。
           mkdir -p /tmp/diag
-          for f in analysis-run/*.log analysis-run/*.txt analysis-run/*.xml; do
+          for f in analysis-run/*.log analysis-run/*.txt; do
             [ -f "$f" ] || continue
             base=$(basename "$f")
             case "$base" in
-              logcat.txt) tail -c 400000 "$f" > "/tmp/diag/$base" ;;
-              policy-probe-logcat.txt) tail -c 400000 "$f" > "/tmp/diag/$base" ;;
-              tombstones.txt) head -c 400000 "$f" > "/tmp/diag/$base" ;;
+              logcat.txt) tail -c 300000 "$f" > "/tmp/diag/$base" ;;
+              policy-probe-logcat.txt) tail -c 300000 "$f" > "/tmp/diag/$base" ;;
+              tombstones.txt) head -c 300000 "$f" > "/tmp/diag/$base" ;;
+              mitmproxy.log) tail -c 300000 "$f" > "/tmp/diag/$base" ;;
+              ui-state.log) cp "$f" "/tmp/diag/$base" ;;
               *) cp "$f" "/tmp/diag/$base" ;;
             esac
           done
-          if [ -f analysis-run/flows.json ]; then
-            python3 - <<'PYSLIM'
+          for f in analysis-run/final.xml analysis-run/before-lingxi.xml analysis-run/lingxi-wait.xml analysis-run/startup.xml analysis-run/policy-probe.xml analysis-run/digital-direct-*.xml; do
+            [ -f "$f" ] || continue
+            base=$(basename "$f")
+            head -c 200000 "$f" > "/tmp/diag/$base"
+          done
+          ls analysis-run/state-*.xml 2>/dev/null | sort -V | tail -3 | while read -r f; do
+            head -c 200000 "$f" > "/tmp/diag/$(basename "$f")"
+          done
+          python3 - <<'PYSLIM'
+          #!/usr/bin/env python3
+          # HTTP helper for flows-slim: extract method/url/status list from flows.json
           import json
           try:
               with open("analysis-run/flows.json") as f:
@@ -643,11 +654,8 @@ jobs:
           except Exception as e:
               print("flows slim ERR:", e)
           PYSLIM
-          fi
-          [ -f mitmproxy.log ] && cp mitmproxy.log /tmp/diag/ || true
           tar -czf diag-bundle.tar.gz -C /tmp diag
           ls -lh diag-bundle.tar.gz || true
-
       - name: Upload slim diagnostics
         if: always()
         uses: actions/upload-artifact@v4
