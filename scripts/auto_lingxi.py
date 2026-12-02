@@ -371,8 +371,11 @@ def close_popups(nodes):
             print("[auto] clipboard permission denied")
             time.sleep(1.5)
             return True
-        if label in ("关闭", "取消", "暂不", "以后再说") and node["clickable"]:
+        if label in ("关闭", "取消", "暂不", "以后再说", "知道了") and node["clickable"]:
             tap_node(node)
+            # run103：登录失败弹窗"登录请求存在异常/知道了"卡了 25 轮没人点
+            if label == "知道了":
+                print("[auto] login error dialog dismissed")
             time.sleep(1)
             return True
     return False
@@ -406,11 +409,27 @@ def wait_sms_code(mark_seen=None, max_wait=600):
     agent 把验证码以 commit message "sms XXXXXX" 提交进 repo；atom feed
     无认证无限流且基本无缓存。mark_seen = 进入等待时最新 entry 的 id，
     只认之后新出现的 entry，避免误读历史提交。
+    run103 实锤：atom feed 有缓存延迟，mark_seen 指向的 entry 之前的
+    旧 sms commit（40 分钟前的 435692）仍出现在 feed 里被读到 → 过期码
+    登录 → 服务器"登录请求存在异常"。启动时预扫一遍，把已存在的所有
+    sms 码全部拉黑。
     """
     import re as _re
     import urllib.request
 
     url = "https://github.com/jessonvs/lingxi-analysis/commits/main.atom"
+    skip_codes = set()
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "lingxi-runner"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            body = r.read().decode("utf-8", "replace")
+        for e in _re.findall(r"<entry>(.*?)</entry>", body, _re.S):
+            m = _re.search(r"sms\D*(\d{4,8})", e)
+            if m:
+                skip_codes.add(m.group(1))
+    except Exception as e:
+        print("[auto] sms pre-scan err:", e)
+    print(f"[auto] wait_sms_code start: skip_codes={sorted(skip_codes)}")
     end = time.time() + max_wait
     while time.time() < end:
         try:
@@ -418,7 +437,7 @@ def wait_sms_code(mark_seen=None, max_wait=600):
             with urllib.request.urlopen(req, timeout=20) as r:
                 body = r.read().decode("utf-8", "replace")
             entries = _re.findall(r"<entry>(.*?)</entry>", body, _re.S)
-            for e in entries[:3]:
+            for e in entries[:5]:
                 id_m = _re.search(r"<id>([^<]+)</id>", e)
                 eid = id_m.group(1) if id_m else ""
                 if mark_seen and eid == mark_seen:
@@ -426,7 +445,7 @@ def wait_sms_code(mark_seen=None, max_wait=600):
                 title_m = _re.search(r"<title>([^<]*)</title>", e)
                 title = title_m.group(1) if title_m else ""
                 m = _re.search(r"sms\D*(\d{4,8})", title)
-                if m:
+                if m and m.group(1) not in skip_codes:
                     return m.group(1)
         except Exception as e:
             print("[auto] sms atom poll err:", e)
