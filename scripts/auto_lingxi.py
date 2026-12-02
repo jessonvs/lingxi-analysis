@@ -510,7 +510,7 @@ def main():
             continue
         close_login = find_node(nodes, rid="login_close", contains=True)
         login_page = (
-            "LoginActivity" in activity
+            "LoginActivity" in current_activity()
             or find_node(nodes, text="欢迎登录中国移动", contains=True)
         )
         if login_page or close_login:
