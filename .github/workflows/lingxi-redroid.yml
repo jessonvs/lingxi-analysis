@@ -330,11 +330,18 @@ jobs:
             echo "FATAL: cannot resolve $HOST" | tee -a "$LOG"
             exit 1
           fi
-          # 固定本次 runner 解析到的地址，后续 mitmproxy 不再依赖瞬时 DNS。
-          sudo grep -qF "$HOST" /etc/hosts || \
+          # 固定解析地址：只钉 IPv6。run #55 教训——DNS 偶发先给 IPv4
+          # （117.159.x 被地理屏蔽），把 v4+v6 一起钉后 mitmproxy 走 v4 全部超时。
+          V6=$(getent ahosts "$HOST" | awk '{print $1}' | grep ':' | sort -u | head -1)
+          if [ -n "$V6" ]; then
+            echo "$V6 $HOST" | sudo tee -a /etc/hosts >/dev/null
+            echo "pinned IPv6 only: $V6" | tee -a "$LOG"
+          else
+            echo "WARN: no IPv6 resolved; pin all (v4 may be blocked)" | tee -a "$LOG"
             getent ahosts "$HOST" | awk '{print $1}' | sort -u | while read -r ip; do
               echo "$ip $HOST" | sudo tee -a /etc/hosts >/dev/null
             done
+          fi
           echo "=== pinned /etc/hosts ===" | tee -a "$LOG"
           grep -E "(^|[[:space:]])$HOST([[:space:]]|$)" /etc/hosts | tee -a "$LOG"
 
