@@ -41,6 +41,24 @@ def adb_prefix():
     return ["adb"] + (["-s", SERIAL] if SERIAL else [])
 
 
+def screencap(path):
+    # run #88：首页 0 节点时 uiautomator 完全失明，必须看屏幕实际内容
+    # （白屏/网络错误页/渲染成功但无障碍树空）才能定位。PNG 走 diag bundle。
+    try:
+        r = subprocess.run(
+            adb_prefix() + ["exec-out", "screencap", "-p"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+        )
+        if r.returncode == 0 and r.stdout[:8] == b"\x89PNG\r\n\x1a\n" and len(r.stdout) > 5000:
+            path.write_bytes(r.stdout)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def dump_ui(path):
     # uiautomator dump 在 redroid 上可能挂死，必须带超时（runner 被饿死教训 #20）
     # run #73：首页悬浮球动画导致 uiautomator 等不到 idle 而失败；若不先删文件，
@@ -421,6 +439,10 @@ def main():
         dump_name = "startup.xml" if attempt < 4 else "before-lingxi.xml"
         nodes = dump_ui(out / dump_name)
         log_state(out, attempt, nodes)
+
+        # run #88：0 节点=全盲轮次，按节奏截屏留证（PNG 小，进 diag bundle）
+        if not nodes and attempt >= 5 and attempt % 4 == 1:
+            screencap(out / f"home-blank-{attempt}.png")
 
         # run #86：launcher 桌面节点里有 "WebView Browser Tester" 图标，
         # 旧 webview_here 启发式把桌面误判成政策 WebView（等待 35s + BACK），
