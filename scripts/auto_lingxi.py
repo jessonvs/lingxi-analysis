@@ -930,6 +930,26 @@ def main():
             tap_node(input_node)
             time.sleep(2)
             break
+        # run104 实锤：灵犀页默认语音模式（节点只有 cmcc_digital_* tab 和
+        # change_voice_or_keyan 切换钮，无输入框 EditText）→ 先切键盘模式再找输入框
+        switch = find_node(nodes, rid="cmcc_digital_change_voice_or_keyan", contains=True)
+        if switch:
+            tap_node(switch)
+            print("[auto] voice->keyboard mode switched")
+            time.sleep(2)
+            continue
+        time.sleep(2)
+
+    for _ in range(3):
+        nodes = dump_ui(out / "lingxi-page2.xml")
+        input_node = (
+            find_node(nodes, rid="full_screen_keypans_input", contains=True)
+            or find_node(nodes, text="请输入", contains=True)
+        )
+        if input_node:
+            tap_node(input_node)
+            time.sleep(1.5)
+            break
         time.sleep(2)
 
     adb("shell", "input", "text", args.text.replace(" ", "%s"))
@@ -938,6 +958,7 @@ def main():
     send = find_node(nodes, desc="发送", contains=True) or find_node(nodes, text="发送", contains=True)
     if send and send["clickable"]:
         tap_node(send)
+        print(f"[auto] send tapped: bounds={send['bounds']}")
     else:
         input_node = find_node(nodes, rid="full_screen_keypans_input", contains=True)
         if input_node:
