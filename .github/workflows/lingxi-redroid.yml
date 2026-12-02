@@ -394,8 +394,9 @@ jobs:
             warp-cli --accept-tos status || true
             echo "=== socks 40000 listener ==="
             ss -ltn | grep 40000 || echo "NO 40000 LISTENER"
-            # privoxy 以 privoxy 用户运行，读不了 mktemp 的 0600 文件（run #61 教训）
-            PRV_CONF="$PWD/analysis-run/privoxy.cfg"
+            # privoxy 以 privoxy 用户运行：mktemp 0600 读不了（#61），
+            # /home/runner/work 目录不可穿越（#62），放 /tmp 并 644
+            PRV_CONF="/tmp/privoxy-lingxi.cfg"
             {
               echo "listen-address 127.0.0.1:8081"
               echo "forward-socks5t / 127.0.0.1:40000 ."
