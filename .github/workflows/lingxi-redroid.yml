@@ -51,7 +51,8 @@ jobs:
       - name: Install host tools
         run: |
           python -m pip install --upgrade pip --retries 8 --timeout 60
-          python -m pip install --retries 8 --timeout 60 "frida==${{ inputs.frida_version }}" frida-tools mitmproxy
+          # run #72：frida 工具链已不参与（DexHelper 反 frida 检测），且固定 frida 版本导致 pip 依赖解析死循环(exit 100)。只装 mitmproxy。
+          python -m pip install --retries 8 --timeout 60 mitmproxy
           sudo apt-get update || { sleep 10; sudo apt-get update; }
           # adb（包名随发行版不同：adb / android-tools-adb）；与内核模块分开装，避免包名不匹配连坐（redroid #1 教训）
           sudo apt-get install -y adb || sudo apt-get install -y android-tools-adb
