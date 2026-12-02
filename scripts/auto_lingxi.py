@@ -12,6 +12,7 @@ APP_PACKAGE = "com.greenpoint.android.mc10086.activity"
 START_ACTIVITY = "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity"
 # run #91：用户提供测试手机号，走短信验证码登录（agent 把验证码以 commit
 # message "sms XXXXXX" 提交进 repo，wait_sms_code 轮询 atom feed 读取）。
+# sms 626117 relay: user relayed code via chat; wait_sms_code reads atom feed
 PHONE_NUMBER = "15233761772"
 # run #45：首页“AI尝鲜”和底部“点我~”都会强制跳登录页。首页入口包含登录拦截，
 # 直接拉起数字人 Activity 可绕开该拦截；activity 名来自 assets/easygo.json。
@@ -742,15 +743,24 @@ def main():
                             time.sleep(1.2)
                             adb("shell", "input", "text", code)
                             time.sleep(1.5)
+                            # run101 实锤：验证码框聚焦时软键盘弹出（节点出现"清除文本"），
+                            # 底部登录按钮被遮挡，tap 坐标打在键盘上 → 填码后页面纹丝不动 3 分钟。
+                            # 先 BACK 收起键盘（第一层 BACK 只收键盘不清焦点），重新 dump 再点登录。
+                            adb("shell", "input", "keyevent", "4")
+                            time.sleep(1.5)
+                            nodes = dump_ui(out / "login-code-keyboarddown.xml")
                             login_btn = (
                                 find_node(nodes, rid="one_key_login_btn", contains=True)
-                                or find_node(nodes, desc="登录", contains=True)
                                 or find_node(nodes, text="登录", contains=True)
+                                or find_node(nodes, desc="登录", contains=True)
                             )
                             if login_btn:
                                 tap_node(login_btn)
+                                print(f"[auto] login button tapped: rid={login_btn['rid']!r} text={login_btn['text']!r} desc={login_btn['desc']!r} bounds={login_btn['bounds']}")
                             else:
                                 adb("shell", "input", "keyevent", "66")  # ENTER 提交
+                            screencap(out / "login-after-submit.png")
+                            dump_ui(out / "login-after-submit.xml")
                             print("[auto] sms code submitted; continuing state machine")
                             time.sleep(8)
                             continue
