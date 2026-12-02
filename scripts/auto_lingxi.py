@@ -690,7 +690,17 @@ def main():
                     find_node(typed, rid="login_checksms_btn", contains=True)
                     or send_node
                 )
-                number_ok = PHONE_NUMBER in (typed_phone["text"] or "")
+                # run94 实锤：中国移动登录框把 15233761772 显示成中文数字
+                # "一五二三三七六一七七二"（防截屏 OCR 的 TransformationMethod），
+                # ASCII 比对永远 False → 死循环重试到 attempt 上限。
+                # 获取验证码按钮只在合法 11 位号码后才 enabled，以它为准，中文数字兜底。
+                cn_phone = "".join(
+                    {"0": "零", "1": "一", "2": "二", "3": "三", "4": "四",
+                     "5": "五", "6": "六", "7": "七", "8": "八", "9": "九"}[c]
+                    for c in PHONE_NUMBER
+                )
+                field_text = typed_phone["text"] or ""
+                number_ok = PHONE_NUMBER in field_text or cn_phone in field_text or bool(typed_send["enabled"])
                 button_ok = bool(typed_send["enabled"])
                 print(f"[auto] login form check: number_ok={number_ok} button_ok={button_ok}")
                 if number_ok and button_ok:
