@@ -43,21 +43,35 @@ def adb_prefix():
 
 def dump_ui(path):
     # uiautomator dump 在 redroid 上可能挂死，必须带超时（runner 被饿死教训 #20）
+    # run #73：首页悬浮球动画导致 uiautomator 等不到 idle 而失败；若不先删文件，
+    # 会把上一轮旧 XML 当成本轮结果（隐私弹窗假象），状态机彻底失明。
     prefix = adb_prefix()
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+    subprocess.run(
+        prefix + ["shell", "rm", "-f", "/sdcard/window.xml"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", timeout=20)
     r_dump = subprocess.run(
         prefix + ["shell", "uiautomator", "dump", "/sdcard/window.xml"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", timeout=45)
-    r_pull = subprocess.run(
-        prefix + ["pull", "/sdcard/window.xml", str(path)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace", timeout=45)
+    dump_text = (r_dump.stdout or "") + (r_dump.stderr or "")
+    dumped = r_dump.returncode == 0 and "dumped" in dump_text
+    r_pull = None
+    if dumped:
+        r_pull = subprocess.run(
+            prefix + ["pull", "/sdcard/window.xml", str(path)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", timeout=45)
     if not path.exists():
         # 失败诊断落盘（uiautomator dump 静默失败排查，run #34 教训）
         diag = path.parent / "dump-diag.txt"
         with open(diag, "a", encoding="utf-8") as f:
-            f.write(f"[{time.strftime('%H:%M:%S')}] dump rc={r_dump.returncode} out={r_dump.stdout.strip()[:120]!r} err={r_dump.stderr.strip()[:160]!r} | pull rc={r_pull.returncode} err={r_pull.stderr.strip()[:120]!r}\n")
-    if not path.exists():
+            f.write(f"[{time.strftime('%H:%M:%S')}] dump rc={r_dump.returncode} out={dump_text.strip()[:200]!r} | pull rc={getattr(r_pull, 'returncode', None)}\n")
         return []
     try:
         root = ET.parse(path).getroot()
@@ -364,6 +378,19 @@ def main():
         except OSError:
             return False
 
+    def lingxi_requested_since_start():
+        # run #73：灵犀页/数字人页面可能因动画无法 uiautomator dump，
+        # 用代理日志里的接口/域名作为“已打开”的旁证。
+        if not proxy_log.exists():
+            return False
+        try:
+            with proxy_log.open("rb") as f:
+                f.seek(proxy_log_offset)
+                low = f.read().lower()
+        except OSError:
+            return False
+        return (b"lingxi" in low) or (b"digitalperson" in low) or (b"/aigc" in low)
+
     # 设备就绪等待：fallback 容器可能刚 boot 完，adb/uiautomator 需要几秒稳定（run #32 教训）
     for _ in range(36):
         if adb("shell", "echo", "ok", check=False, timeout=10).strip():
@@ -384,6 +411,7 @@ def main():
     home_ready_rounds = 0
     ai_tab_taps = 0
     coordinate_taps = 0
+    coord_opened = False
     login_redirect_seen = False
     digital_launches = 0
     for attempt in range(36):
@@ -565,25 +593,40 @@ def main():
         # run #55：12.1.2 的 AI灵犀悬浮球与真机一致，是原生 View，可能不进
         # UIAutomator 树。首页稳定 3 轮后，按三个变体位置逐个点击并验证；
         # 点错（切到别的 tab/页面）时 BACK 回退，继续观察。
-        if entry is None and (home_ready_rounds >= 2 or attempt >= 12) and coordinate_taps < 3:
+        if entry is None and (home_ready_rounds >= 2 or attempt >= 8) and coordinate_taps < 3:
             coordinate_taps += 1
-            cand = ai_entry_coordinate(nodes, variant=coordinate_taps - 1)
+            # run #73 截图显示：AI灵犀悬浮球中心≈(360,1072)，variant2 命中率最高
+            order = [2, 0, 1]
+            cand = ai_entry_coordinate(nodes, variant=order[coordinate_taps - 1])
             if cand:
                 tap_node(cand)
                 print(f"[auto] floating avatar coordinate tap {coordinate_taps}/3 at {cand['bounds']}")
-                time.sleep(4)
+                time.sleep(3)
+                try:
+                    (out / f"coord-tap-{coordinate_taps}.png").write_bytes(
+                        subprocess.check_output(adb_prefix() + ["exec-out", "screencap", "-p"], timeout=30)
+                    )
+                except subprocess.SubprocessError:
+                    pass
+                focus = adb(
+                    "shell", "sh", "-c",
+                    "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -4",
+                    check=False, timeout=20,
+                )
+                (out / f"coord-tap-{coordinate_taps}.focus.txt").write_text(focus, encoding="utf-8")
                 probe, _ = wait_for(
                     is_lingxi_page,
-                    timeout=8,
+                    timeout=10,
                     interval=1,
                     dump_path=out / f"coord-tap-{coordinate_taps}.xml",
                 )
-                if probe:
+                focus_low = (focus or "").lower()
+                if probe or "digital" in focus_low or lingxi_requested_since_start():
                     print(f"[auto] lingxi page opened via coordinate variant {coordinate_taps}")
+                    coord_opened = True
                     break
-                # 点错位置可能切换了 tab 或打开了页面，回退一次再继续观察
-                dump_after = dump_ui(out / f"coord-tap-after-{coordinate_taps}.xml")
-                if not is_home_ready(dump_after):
+                # 只有确认已经离开首页时才回退，避免把刚打开的灵犀页/半开页面关掉
+                if focus_low.strip() and "apptabfragment" not in focus_low and "digital" not in focus_low:
                     adb("shell", "input", "keyevent", "4")
                     time.sleep(2)
                 home_ready_rounds = 0
@@ -595,10 +638,10 @@ def main():
 
     entry, nodes = wait_for(
         is_lingxi_page,
-        timeout=45,
+        timeout=25,
         dump_path=out / "lingxi-wait.xml",
     )
-    if entry is None:
+    if entry is None and not coord_opened and not lingxi_requested_since_start():
         raise RuntimeError("AI 灵犀页面未打开，请查看 before-lingxi.xml")
 
     for _ in range(5):
