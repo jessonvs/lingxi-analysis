@@ -279,29 +279,18 @@ def is_home_ready(nodes):
 
 
 def ai_entry_coordinate(nodes, variant=0):
-    """真机首页的 AI灵犀是原生悬浮按钮，常不进入 UIAutomator 树。
+    """真机首页的 AI灵犀悬浮球不进 UIAutomator 树，用固定校准坐标点击。
 
-    用底栏“首页”节点反推位置。variant 0：底栏上沿之上的悬浮球；
-    variant 1：底栏中央（真机上悬浮球与中间 tab 重叠）；
-    variant 2：底栏上沿再往上 60px。720x1280 分辨率。
+    run #90 截图校准：720x1280 上球心 ≈ (360,1140)。
+    run #115 教训：从"首页"节点 bounds 反推 nav_top 不可靠——207 节点的首页里
+    "首页"文本出现多处，find_node 命中内容区的同名节点，variant0 打在
+    (360,1021) 内容横幅上 → 误入"移动爱购"H5 页，3 发预算全打空。
+    改为围绕校准点的小偏移序列。
     """
-    home = find_node(nodes, desc="首页", contains=True) or find_node(nodes, text="首页", contains=True)
-    if home is not None:
-        x1, y1, x2, y2 = home["bounds"]
-        screen_width = max((node["bounds"][2] for node in nodes), default=x2) or x2
-        center_x = screen_width // 2
-        nav_top = y1
-    else:
-        # run #69：12.1.2 首页 H5 加载中可能没有可读节点，用 720x1280 经验底栏位置兜底。
-        screen_width = max((node["bounds"][2] for node in nodes), default=720) or 720
-        center_x = screen_width // 2
-        nav_top = 1184
-    if variant == 1:
-        box = (center_x - 44, nav_top + 20, center_x + 44, nav_top + 108)
-    elif variant == 2:
-        box = (center_x - 44, nav_top - 156, center_x + 44, nav_top - 68)
-    else:
-        box = (center_x - 44, nav_top - 96, center_x + 44, nav_top)
+    screen_width = max((node["bounds"][2] for node in nodes), default=720) or 720
+    center_x = screen_width // 2
+    centers = [(center_x, 1140), (center_x, 1112), (center_x, 1168)]
+    cx, cy = centers[variant % 3]
     return {
         "text": "",
         "desc": f"AI灵犀-coordinate-fallback-{variant}",
@@ -310,7 +299,7 @@ def ai_entry_coordinate(nodes, variant=0):
         "clickable": True,
         "checked": False,
         "enabled": True,
-        "bounds": box,
+        "bounds": (cx - 44, cy - 44, cx + 44, cy + 44),
     }
 
 
@@ -850,6 +839,20 @@ def main():
         if close_popups(nodes):
             continue
 
+        # 5.-1) run #115：坐标点偏会误入"移动爱购"等 H5 子页（AppTabFragment 内），
+        #        AI 入口/悬浮球都不在那儿，BACK 又可能退出 App。底栏"首页"tab
+        #        可见（y>1000 过滤内容区同名节点）时直接点它回首页。
+        if not is_home_ready(nodes) and not is_lingxi_page(nodes):
+            home_tab = (
+                find_node(nodes, desc="首页", contains=True)
+                or find_node(nodes, text="首页", contains=True)
+            )
+            if home_tab and home_tab["bounds"][1] > 1000:
+                tap_node(home_tab)
+                print("[auto] navigated back to home tab")
+                time.sleep(3)
+                continue
+
         # 5) 首页就绪后连续观察几轮，再使用原生悬浮按钮坐标兜底。
         #    run #55：home_ready 不再要求 mitmproxy 里看到 home.html ——
         #    12.1.2 的首页 H5 URL 可能不同，is_home_ready 的原生壳+底栏判断已足够。
@@ -857,6 +860,10 @@ def main():
             if home_ready_rounds == 0:
                 print(f"[auto] home ready (proxy_home_seen={proxy_home_seen}) native shell mounted")
             home_ready_rounds += 1
+            # run #115：回到首页后重新武装一轮点球预算（稳定 3 轮后），直到
+            # 点中悬浮球/登录页为止，deadline 兜底。
+            if home_ready_rounds >= 3 and coordinate_taps >= 3:
+                coordinate_taps = 0
         else:
             home_ready_rounds = 0
 
@@ -896,15 +903,15 @@ def main():
         # run #55：12.1.2 的 AI灵犀悬浮球与真机一致，是原生 View，可能不进
         # UIAutomator 树。首页稳定 3 轮后，按三个变体位置逐个点击并验证；
         # 点错（切到别的 tab/页面）时 BACK 回退，继续观察。
-        if entry is None and (home_ready_rounds >= 2 or attempt >= 8) and coordinate_taps < 3:
+        # run #115：预算 3→6（回首页后重新武装一轮），variant 取模防越界。
+        if entry is None and (home_ready_rounds >= 2 or attempt >= 8) and coordinate_taps < 6:
             coordinate_taps += 1
-            # run #90 截图校准：悬浮球虚拟形象中心≈(360,1140)，variant0（nav_top-96..1184，
-            # 中心 1136）最准；variant2(1072) 偏高打在间隔区。#84 就是 variant2 先打偏。
-            order = [0, 1, 2]
-            cand = ai_entry_coordinate(nodes, variant=order[coordinate_taps - 1])
+            # run #90 截图校准：悬浮球虚拟形象中心≈(360,1140)。run #115 教训：
+            # 坐标不再从首页节点反推，固定校准点 ±小偏移。
+            cand = ai_entry_coordinate(nodes, variant=(coordinate_taps - 1) % 3)
             if cand:
                 tap_node(cand)
-                print(f"[auto] floating avatar coordinate tap {coordinate_taps}/3 at {cand['bounds']}")
+                print(f"[auto] floating avatar coordinate tap {coordinate_taps}/6 at {cand['bounds']}")
                 time.sleep(3)
                 try:
                     (out / f"coord-tap-{coordinate_taps}.png").write_bytes(
