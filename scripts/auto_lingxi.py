@@ -869,6 +869,27 @@ def main():
         if close_popups(nodes):
             continue
 
+        # 5.04) run #123：首页运营位一天三变（11:08 浮球@1140 / 14:43 权益tab@1140 /
+        #       16:09 移动爱购入口@1140），盲坐标打首页=抽盲盒（tap 切进移动爱购
+        #       页，顶部标题非"权益"，5.05 判据不命中）。权益 tab 是原生底栏
+        #       Button（desc="权益" bounds [288,1069][432,1184]，#120 dump 实锤），
+        #       位置恒定，直接点它进权益页，把入口选择从盲盒变成确定性路径。
+        #       权益 fragment 时 is_home_ready 不成立 + 5.05 先命中 continue，
+        #       不会死循环；H5 流程跑过一次后 rights_login_taps>0 不再进入。
+        rights_tab_btn = find_node(nodes, desc="权益", contains=True)
+        if (
+            rights_tab_btn
+            and rights_tab_btn["bounds"][1] > 1000
+            and rights_tab_btn["bounds"][0] > 200
+            and is_home_ready(nodes)
+            and rights_login_taps == 0
+        ):
+            tap_node(rights_tab_btn)
+            print(f"[auto] tapping rights tab at {rights_tab_btn['bounds']}")
+            time.sleep(3)
+            screencap(out / "rights-tab-tap.png")
+            continue
+
         # 5.05) run #120：下午首页运营位下发无浮球版本（state-05 截图整屏无
         #       AI灵犀悬浮球/AI尝鲜），校准坐标 (360,1140) 精确命中底部"权益"
         #       tab（before-lingxi.xml 实锤 bounds [288,1069][432,1184]）。
