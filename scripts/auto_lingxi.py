@@ -526,6 +526,7 @@ def main():
     sms_seen_id = ""
     login_redirect_seen = False
     digital_launches = 0
+    rights_login_taps = 0
     app_restarts = 0
     for attempt in range(36):
         if time.time() > deadline:
@@ -866,6 +867,35 @@ def main():
             time.sleep(3)
             continue
         if close_popups(nodes):
+            continue
+
+        # 5.05) run #120：下午首页运营位下发无浮球版本（state-05 截图整屏无
+        #       AI灵犀悬浮球/AI尝鲜），校准坐标 (360,1140) 精确命中底部"权益"
+        #       tab（before-lingxi.xml 实锤 bounds [288,1069][432,1184]），
+        #       12 次 tap 全在切 tab 死循环。权益页首个卡片是"立即登录"横幅，
+        #       H5 内文本不进 UI 树（coord-tap-1.xml 47 节点无该节点），按
+        #       state-05 截图校准盲点中心≈(245,286)。点中后下一轮登录块接手
+        #       短信流程；登录成功后 direct launch 直进灵犀页（#45/#49 验证过）。
+        #       3 发预算用完走原有"点首页 tab 回退"逻辑，不会更糟。
+        #       判据用顶部标题栏 text="权益"（y<200，权益 fragment 专属；
+        #       首页顶部是搜索栏，内容区"领权益"等 y>200 不会误触）。
+        rights_title = find_node(nodes, text="权益", contains=True)
+        if rights_title and rights_title["bounds"][1] < 200 and rights_login_taps < 3:
+            rights_login_taps += 1
+            cand = {
+                "text": "",
+                "desc": f"rights-login-fallback-{rights_login_taps}",
+                "rid": "",
+                "class": "",
+                "clickable": True,
+                "checked": False,
+                "enabled": True,
+                "bounds": (201, 242, 289, 330),
+            }
+            tap_node(cand)
+            print(f"[auto] rights-page login fallback tap {rights_login_taps}/3 at {cand['bounds']}")
+            time.sleep(4)
+            screencap(out / f"rights-tap-{rights_login_taps}.png")
             continue
 
         # 5.-1) run #115：坐标点偏会误入"移动爱购"等 H5 子页（AppTabFragment 内），
