@@ -34,6 +34,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   analyze:
@@ -390,6 +391,42 @@ jobs:
             spoof/Dockerfile
           retention-days: 7
 
+      - name: Restore logged-in app data (checkpoint from previous run)
+        if: success()
+        run: |
+          # run #116：人脸风控让每次 run 都要短信登录（今日已触发两次）。登录成功
+          # 的 run 会上传应用数据 checkpoint（LOGIN_OK 标记触发），本步骤在 App
+          # 启动前还原它，之后的 run 免短信登录直达已登录首页。redroid 属性每次
+          # 一致（同一镜像），设备指纹稳定，服务端会话应保持有效。还原失败或会话
+          # 失效时，登录块仍会兜底走短信流程。
+          PKG=com.greenpoint.android.mc10086.activity
+          curl -s -H "Authorization: Bearer $GITHUB_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" > /tmp/arts.json || true
+          ART=$(python3 -c "import json; d=json.load(open('/tmp/arts.json')); arts=[a for a in d.get('artifacts',[]) if a.get('name')=='lingxi-login-data' and a.get('expired') is False]; arts.sort(key=lambda a: a['created_at'], reverse=True); print(arts[0]['id'] if arts else '')" 2>/dev/null || echo "")
+          echo "checkpoint artifact: ${ART:-none}" | tee analysis-run/login-restore.txt
+          if [ -n "$ART" ]; then
+            curl -sL -H "Authorization: Bearer $GITHUB_TOKEN" -o /tmp/login-data.zip \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$ART/zip"
+            rm -rf /tmp/login-data && mkdir -p /tmp/login-data
+            (cd /tmp/login-data && unzip -oq /tmp/login-data.zip || true)
+            if [ -f /tmp/login-data/appdata.tar.gz ]; then
+              echo "appdata.tar.gz bytes: $(stat -c%s /tmp/login-data/appdata.tar.gz)" | tee -a analysis-run/login-restore.txt
+              adb -s 127.0.0.1:15555 shell "am force-stop $PKG" || true
+              adb -s 127.0.0.1:15555 push /tmp/login-data/appdata.tar.gz /data/local/tmp/appdata.tar.gz
+              # tar 归档顶层是 <pkg>/，在 /data/user/0 下解包即归位（toybox tar 无 --strip-components）
+              adb -s 127.0.0.1:15555 shell "cd /data/user/0 && tar xzf /data/local/tmp/appdata.tar.gz" || true
+              APP_UID=$(adb -s 127.0.0.1:15555 shell "dumpsys package $PKG" | grep -oE "userId=[0-9]+" | head -1 | cut -d= -f2 | tr -d '\r')
+              if [ -n "$APP_UID" ]; then
+                adb -s 127.0.0.1:15555 shell "chown -R $APP_UID:$APP_UID /data/user/0/$PKG" || true
+              fi
+              adb -s 127.0.0.1:15555 shell "ls /data/user/0/$PKG/shared_prefs/ 2>&1 | head -8" >> analysis-run/login-restore.txt 2>&1 || true
+              echo "login checkpoint restored" | tee -a analysis-run/login-restore.txt
+            else
+              echo "checkpoint zip missing appdata.tar.gz" | tee -a analysis-run/login-restore.txt
+            fi
+          fi
+          true
+
       - name: Remove frida (DexHelper anti-frida detection)
         run: |
           # run #66：12.1.2 为 DexHelper(梆梆) 加固，splash 后 1s 内 SIGSEGV（pc=0x1fc, lr=0）。
@@ -635,6 +672,35 @@ jobs:
           adb -s 127.0.0.1:15555 logcat -d > analysis-run/logcat.txt || true
           adb -s 127.0.0.1:15555 exec-out screencap -p > analysis-run/final.png || true
           exit $ui_status
+
+      - name: Snapshot logged-in app data (on LOGIN_OK)
+        if: always()
+        run: |
+          # auto_lingxi.py 登录成功时写 analysis-run/LOGIN_OK（离开 LoginActivity
+          # 才写，风控弹窗不会误触发）。快照整个应用数据目录（含 shared_prefs/
+          # databases/app_webview 的会话凭据），供后续 run 免登录还原。
+          PKG=com.greenpoint.android.mc10086.activity
+          if [ -f analysis-run/LOGIN_OK ]; then
+            echo "LOGIN_OK found; snapshotting app data"
+            adb -s 127.0.0.1:15555 shell "am force-stop $PKG" || true
+            sleep 3
+            adb -s 127.0.0.1:15555 shell "cd /data/user/0 && tar czf /data/local/tmp/appdata.tar.gz $PKG" > /tmp/tar.log 2>&1 || true
+            adb -s 127.0.0.1:15555 shell "ls -la /data/local/tmp/appdata.tar.gz" || true
+            adb -s 127.0.0.1:15555 pull /data/local/tmp/appdata.tar.gz analysis-run/appdata.tar.gz || true
+            ls -la analysis-run/appdata.tar.gz || true
+          else
+            echo "no LOGIN_OK marker; skip snapshot"
+          fi
+          true
+
+      - name: Upload logged-in checkpoint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lingxi-login-data
+          path: analysis-run/appdata.tar.gz
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Collect crash diagnostics
         if: always()
