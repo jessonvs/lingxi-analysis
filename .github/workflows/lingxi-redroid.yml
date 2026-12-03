@@ -494,11 +494,24 @@ jobs:
             echo "=== privoxy.log ==="
             cat analysis-run/privoxy.log || true
             BRIDGE_OK=0
-            for i in 1 2 3 4; do
-              code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 --proxy http://127.0.0.1:8081 https://h.app.coc.10086.cn/cmcc-app/privacyPolicy/childrenPrivacyPolicy.html || true)
-              echo "privoxy->warp->10086 check $i: $code"
-              if [ "$code" = "200" ]; then BRIDGE_OK=1; break; fi
-              sleep 5
+            # run #107 根因：WARP 隧道本身通（ipify 200）但 10086 探测 000×4——
+            # 10086 CDN 对 WARP 出口段间歇屏蔽。失败后重连 WARP 换出口 IP 再试一轮。
+            for round in 1 2 3; do
+              if [ "$round" != "1" ]; then
+                echo "retry round $round: reconnecting WARP for new egress IP"
+                warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
+                sleep 3
+                warp-cli --accept-tos connect >/dev/null 2>&1 || true
+                sleep 8
+                echo "new WARP IPv6: $(curl -s --max-time 12 --socks5-hostname 127.0.0.1:40000 https://api64.ipify.org/ || true)"
+              fi
+              for i in 1 2 3 4; do
+                code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 --proxy http://127.0.0.1:8081 https://h.app.coc.10086.cn/cmcc-app/privacyPolicy/childrenPrivacyPolicy.html || true)
+                echo "privoxy->warp->10086 check r$round-$i: $code"
+                if [ "$code" = "200" ]; then BRIDGE_OK=1; break; fi
+                sleep 5
+              done
+              if [ "$BRIDGE_OK" = "1" ]; then break; fi
             done
             if [ "$BRIDGE_OK" != "1" ]; then
               echo "FATAL: privoxy bridge failed"
@@ -682,7 +695,7 @@ jobs:
           python3 - <<'PYSLIM'
           #!/usr/bin/env python3
           # HTTP helper for flows-slim: extract method/url/status list from flows.json
-          import json
+          import json, re
           try:
               with open("analysis-run/flows.json") as f:
                   d = json.load(f)
@@ -690,6 +703,13 @@ jobs:
               with open("/tmp/diag/flows-slim.json", "w") as f:
                   json.dump(slim, f)
               print("flows-slim entries:", len(slim))
+              # run100 后续：sendMsgLoginNew 返回 200 但用户收不到短信，
+              # 必须看响应体判断服务端业务码；把短信/登录相关 flow 完整导出进 diag。
+              kw = re.compile(r"uamrandcode|uamstatelogin|sendMsg|sms|passport|verifyCode|verify_code|captcha|oauth|login", re.I)
+              key = [x for x in d if kw.search(x.get("url", ""))]
+              with open("/tmp/diag/key-flows.json", "w", encoding="utf-8") as f:
+                  json.dump(key, f, ensure_ascii=False)
+              print("key-flows entries:", len(key))
           except Exception as e:
               print("flows slim ERR:", e)
           PYSLIM
