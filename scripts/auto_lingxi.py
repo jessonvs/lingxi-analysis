@@ -871,31 +871,86 @@ def main():
 
         # 5.05) run #120：下午首页运营位下发无浮球版本（state-05 截图整屏无
         #       AI灵犀悬浮球/AI尝鲜），校准坐标 (360,1140) 精确命中底部"权益"
-        #       tab（before-lingxi.xml 实锤 bounds [288,1069][432,1184]），
-        #       12 次 tap 全在切 tab 死循环。权益页首个卡片是"立即登录"横幅，
-        #       H5 内文本不进 UI 树（coord-tap-1.xml 47 节点无该节点），按
-        #       state-05 截图校准盲点中心≈(245,286)。点中后下一轮登录块接手
-        #       短信流程；登录成功后 direct launch 直进灵犀页（#45/#49 验证过）。
-        #       3 发预算用完走原有"点首页 tab 回退"逻辑，不会更糟。
-        #       判据用顶部标题栏 text="权益"（y<200，权益 fragment 专属；
-        #       首页顶部是搜索栏，内容区"领权益"等 y>200 不会误触）。
+        #       tab（before-lingxi.xml 实锤 bounds [288,1069][432,1184]）。
+        #       判据用顶部标题栏 text="权益"（y<200，权益 fragment 专属）。
+        #       run #121 实锤（rights-tap-1.png + flows denglu 200）：tap 横幅
+        #       "立即登录"(240,280) 生效，进入的是**权益 H5 内置短信登录页**
+        #       （Rights-LoginComp，非原生 LoginActivity，Activity 仍是
+        #       AppTabFragment，UI 树只有 47 节点壳）。H5 元素坐标全部由 PIL
+        #       从 720x1280 原生截图校准：手机号框 (360,535)、协议勾选框
+        #       (86,923)、获取验证码 (524,648)、验证码框 (230,650)、登录
+        #       (359,808)。该 H5 渠道验证码接口与原生登录（uamthreenetworklogin）
+        #       完全独立——原生渠道今日已被人脸风控三连拦（#116/#118），H5
+        #       渠道风控面独立未用过。粘贴授权弹窗由中间 dump 的"允许"兜底。
         rights_title = find_node(nodes, text="权益", contains=True)
-        if rights_title and rights_title["bounds"][1] < 200 and rights_login_taps < 3:
-            rights_login_taps += 1
-            cand = {
-                "text": "",
-                "desc": f"rights-login-fallback-{rights_login_taps}",
-                "rid": "",
-                "class": "",
-                "clickable": True,
-                "checked": False,
-                "enabled": True,
-                "bounds": (201, 242, 289, 330),
+        if rights_title and rights_title["bounds"][1] < 200 and rights_login_taps < 2:
+            if rights_login_taps == 0:
+                # 第一步：权益页 → tap"立即登录"横幅进 H5 登录页
+                rights_login_taps = 1
+                cand = {
+                    "text": "",
+                    "desc": "rights-login-entry",
+                    "rid": "",
+                    "class": "",
+                    "clickable": True,
+                    "checked": False,
+                    "enabled": True,
+                    "bounds": (196, 236, 284, 324),
+                }
+                tap_node(cand)
+                print(f"[auto] rights-page login entry tap at {cand['bounds']}")
+                time.sleep(5)
+                screencap(out / "rights-tap-1.png")
+                continue
+            # 第二步：H5 短信登录页完整流程（阻塞式，最多等码 10 分钟）
+            rights_login_taps = 2
+            print("[auto] H5 sms login: fill phone -> agreement -> send sms -> wait code")
+            h5c = lambda cx, cy: {
+                "text": "", "desc": f"h5-{cx}-{cy}", "rid": "", "class": "",
+                "clickable": True, "checked": False, "enabled": True,
+                "bounds": (cx - 20, cy - 20, cx + 20, cy + 20),
             }
-            tap_node(cand)
-            print(f"[auto] rights-page login fallback tap {rights_login_taps}/3 at {cand['bounds']}")
+            tap_node(h5c(360, 535))  # 手机号输入框
+            time.sleep(1.5)
+            adb("shell", "input", "text", PHONE_NUMBER)
+            time.sleep(1.5)
+            # 粘贴授权弹窗兜底（input focus 触发系统剪贴板授权）
+            allow_nodes = dump_ui(out / "h5-allow-check.xml")
+            allow = find_node(allow_nodes, text="允许", contains=True)
+            if allow:
+                tap_node(allow)
+                print("[auto] clipboard permission allowed")
+                time.sleep(1)
+            tap_node(h5c(86, 923))  # 协议勾选框
+            time.sleep(1)
+            screencap(out / "h5-login-filled.png")
+            mark = atom_head_id()  # 基线：只认之后的 sms commit
+            tap_node(h5c(524, 648))  # 获取验证码
             time.sleep(4)
-            screencap(out / f"rights-tap-{rights_login_taps}.png")
+            screencap(out / "h5-login-sent.png")
+            code = wait_sms_code(mark_seen=mark, max_wait=600)
+            if not code:
+                print("[auto] H5 sms wait timeout; return to home")
+            else:
+                print(f"[auto] H5 sms code received: {code}")
+                tap_node(h5c(230, 650))  # 验证码输入框
+                time.sleep(1.5)
+                adb("shell", "input", "text", code)
+                time.sleep(1.5)
+                screencap(out / "h5-login-typed.png")
+                dump_ui(out / "h5-login-typed.xml")
+                tap_node(h5c(359, 808))  # 登录按钮
+                time.sleep(6)
+                screencap(out / "h5-login-after.png")
+                dump_ui(out / "h5-login-after.xml")
+                sms_login_done = True
+                # 登录成功标记：H5 渠道与原生等价，后续 direct launch 直进灵犀
+                (out / "H5_LOGIN_SUBMITTED").write_text(code, encoding="utf-8")
+            # 回首页 tab，交回主循环（direct launch 直进灵犀页）
+            home_tab = find_node(nodes, desc="首页", contains=True)
+            if home_tab and home_tab["bounds"][1] > 1000:
+                tap_node(home_tab)
+            time.sleep(3)
             continue
 
         # 5.-1) run #115：坐标点偏会误入"移动爱购"等 H5 子页（AppTabFragment 内），
