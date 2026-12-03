@@ -529,7 +529,10 @@ def main():
     rights_login_taps = 0
     voice_switched = False
     app_restarts = 0
-    for attempt in range(36):
+    # run #125：登录前阶段（协议→首页→入口/登录块）要烧掉 ~35 个 attempt，
+    # 登录提交后只剩 2 分钟就耗尽。加大到 72，保证登录成功后有 ~4 分钟
+    # 结算（回首页→写 LOGIN_OK→checkpoint→进灵犀页）。
+    for attempt in range(72):
         if time.time() > deadline:
             break
         dump_name = "startup.xml" if attempt < 4 else "before-lingxi.xml"
@@ -881,12 +884,16 @@ def main():
                                     time.sleep(8)
                                     screencap(out / f"login-risk-result-{risk_try}.png")
                                     after_submit = dump_ui(out / f"login-risk-result-{risk_try}.xml")
-                            # 登录成功标记：离开 LoginActivity 才写（风控弹窗停在登录页，
-                            # 不会误标记）。workflow 据此上传登录态 checkpoint，之后
+                            # 登录成功标记：离开 LoginActivity 才写（风控弹窗/滑块校验停在
+                            # 登录页，不会误标记）。提交后页面跳转可能滞后（#125），轮询
+                            # 30s，一离开就写。workflow 据此上传登录态 checkpoint，之后
                             # 的 run 还原数据目录，免短信登录。
-                            if "LoginActivity" not in current_activity():
-                                (out / "LOGIN_OK").write_text("home-after-login", encoding="utf-8")
-                                print("[auto] LOGIN_OK marker written (login succeeded)")
+                            for _ in range(6):
+                                if "LoginActivity" not in current_activity():
+                                    (out / "LOGIN_OK").write_text("home-after-login", encoding="utf-8")
+                                    print("[auto] LOGIN_OK marker written (login succeeded)")
+                                    break
+                                time.sleep(5)
                             print("[auto] sms code submitted; continuing state machine")
                             time.sleep(2)
                             continue
