@@ -794,10 +794,39 @@ def main():
                                 print(f"[auto] login button tapped: rid={login_btn['rid']!r} text={login_btn['text']!r} desc={login_btn['desc']!r} bounds={login_btn['bounds']}")
                             else:
                                 adb("shell", "input", "keyevent", "66")  # ENTER 提交
-                            screencap(out / "login-after-submit.png")
-                            dump_ui(out / "login-after-submit.xml")
-                            print("[auto] sms code submitted; continuing state machine")
                             time.sleep(8)
+                            screencap(out / "login-after-submit.png")
+                            after_submit = dump_ui(out / "login-after-submit.xml")
+                            # run #116：登录可能被人脸风控拦截（"登录行为存在风险…
+                            # 人脸识别验证"概率弹窗，#105/#116 两次实锤，无法自动化
+                            # 人脸）。取消后表单还在，短暂退避重试登录，最多 2 次。
+                            for risk_try in range(2):
+                                risk = find_node(after_submit, text="存在风险", contains=True)
+                                cancel = find_node(after_submit, text="取消", contains=True)
+                                if not (risk and cancel):
+                                    break
+                                print(f"[auto] risk-control dialog; cancel + retry login {risk_try + 1}/2")
+                                tap_node(cancel)
+                                time.sleep(12)
+                                retry_nodes = dump_ui(out / f"login-risk-retry-{risk_try}.xml")
+                                again = (
+                                    find_node(retry_nodes, rid="one_key_login_btn", contains=True)
+                                    or find_node(retry_nodes, text="登录", contains=True)
+                                    or find_node(retry_nodes, desc="登录", contains=True)
+                                )
+                                if again and again["enabled"]:
+                                    tap_node(again)
+                                    time.sleep(8)
+                                    screencap(out / f"login-risk-result-{risk_try}.png")
+                                    after_submit = dump_ui(out / f"login-risk-result-{risk_try}.xml")
+                            # 登录成功标记：离开 LoginActivity 才写（风控弹窗停在登录页，
+                            # 不会误标记）。workflow 据此上传登录态 checkpoint，之后
+                            # 的 run 还原数据目录，免短信登录。
+                            if "LoginActivity" not in current_activity():
+                                (out / "LOGIN_OK").write_text("home-after-login", encoding="utf-8")
+                                print("[auto] LOGIN_OK marker written (login succeeded)")
+                            print("[auto] sms code submitted; continuing state machine")
+                            time.sleep(2)
                             continue
                         print("[auto] no code input node found; screencapped login-code state")
                         screencap(out / "login-code-blind.png")
@@ -860,6 +889,11 @@ def main():
             if home_ready_rounds == 0:
                 print(f"[auto] home ready (proxy_home_seen={proxy_home_seen}) native shell mounted")
             home_ready_rounds += 1
+            # run #116：登录过又回到首页 = 登录成功的兜底标记（提交后 8 秒内
+            # 页面可能还没离开 LoginActivity，漏写标记时在这里补上）。
+            if login_redirect_seen and not (out / "LOGIN_OK").exists():
+                (out / "LOGIN_OK").write_text("home-ready-after-login", encoding="utf-8")
+                print("[auto] LOGIN_OK marker written (home after login)")
             # run #115：回到首页后重新武装一轮点球预算（稳定 3 轮后），直到
             # 点中悬浮球/登录页为止，deadline 兜底。
             if home_ready_rounds >= 3 and coordinate_taps >= 3:
