@@ -515,6 +515,7 @@ def main():
     network_restarts = 0
     home_ready_rounds = 0
     ai_tab_taps = 0
+    entry_taps = 0
     coordinate_taps = 0
     coord_opened = False
     sms_login_done = False
@@ -857,10 +858,21 @@ def main():
         if entry is None:
             entry = find_node(nodes, rid="cmcc_digital_ai_tab", contains=True)
         if entry:
-            print(f"[auto] AI entry clicked: text={entry['text']!r} desc={entry['desc']!r} rid={entry['rid']!r}")
+            entry_taps += 1
+            if entry_taps > 5:
+                # 点了 5 次还没开：暂停点击，交给弹窗处理/坐标兜底/登录块
+                time.sleep(3)
+                continue
+            print(f"[auto] AI entry clicked: text={entry['text']!r} desc={entry['desc']!r} rid={entry['rid']!r} tap={entry_taps}")
             tap_node(entry)
             time.sleep(4)
-            break
+            # run #111：入口点击可能落空（轮播移位/未响应），点击后验证，
+            # 未打开则回到主循环（登录拦截会由登录块处理，弹窗由 close_popups 处理）
+            probe, _ = wait_for(is_lingxi_page, timeout=8, interval=2, dump_path=None)
+            if probe:
+                print("[auto] lingxi page opened via AI entry")
+                break
+            continue
 
         # run #55：12.1.2 的 AI灵犀悬浮球与真机一致，是原生 View，可能不进
         # UIAutomator 树。首页稳定 3 轮后，按三个变体位置逐个点击并验证；
