@@ -527,6 +527,7 @@ def main():
     login_redirect_seen = False
     digital_launches = 0
     rights_login_taps = 0
+    voice_switched = False
     app_restarts = 0
     for attempt in range(36):
         if time.time() > deadline:
@@ -682,6 +683,66 @@ def main():
             tap_node(visitor)
             time.sleep(4)
             continue
+        # 4.-1) 滑块人机校验（#125 实锤：423521 填码点登录后弹"请拖动左侧滑块
+        #       至正确缺口"+切换为语音验证，轨迹检测无法盲拖）。切换为语音验证：
+        #       中国移动拨打语音电话播报验证码，用户接听记码 commit "sms XXXXXX"，
+        #       wait_sms_code 照常轮询 atom。切换后重新请求语音码并二次填码登录
+        #       （键盘收起 #104/#122 教训）。二次滑块不再切换（voice_switched），
+        #       卡到 deadline 由预算兜底。
+        voice_btn = find_node(nodes, text="切换为语音验证", contains=True)
+        if voice_btn and not voice_switched:
+            voice_switched = True
+            tap_node(voice_btn)
+            print("[auto] slider captcha detected -> switched to VOICE verification (user will get a phone call)")
+            time.sleep(6)
+            nodes2 = dump_ui(out / "voice-switch.xml")
+            confirm = find_node(nodes2, text="确认", contains=True)
+            if confirm:
+                tap_node(confirm)
+                print("[auto] voice switch confirmed")
+                time.sleep(5)
+                nodes2 = dump_ui(out / "voice-confirm.xml")
+            voice_send = (
+                find_node(nodes2, text="获取语音验证码", contains=True)
+                or find_node(nodes2, text="语音验证码", contains=True)
+                or find_node(nodes2, text="获取验证码", contains=True)
+            )
+            if voice_send:
+                tap_node(voice_send)
+                print(f"[auto] voice code requested via {voice_send['text']!r}")
+                time.sleep(4)
+            mark2 = atom_head_id()
+            code2 = wait_sms_code(mark_seen=mark2, max_wait=420)
+            if code2:
+                print(f"[auto] voice code received: {code2}")
+                nodes3 = dump_ui(out / "voice-typed.xml")
+                sms_box = (
+                    find_node(nodes3, rid="login_checksms_et", contains=True)
+                    or find_node(nodes3, text="请输入短信验证码", contains=True)
+                    or find_node(nodes3, text="请输入验证码", contains=True)
+                )
+                login_btn = (
+                    find_node(nodes3, rid="one_key_login_btn", contains=True)
+                    or find_node(nodes3, desc="登录", contains=True)
+                )
+                if sms_box and login_btn:
+                    tap_node(sms_box)
+                    time.sleep(1.2)
+                    adb("shell", "input", "text", code2)
+                    time.sleep(1.5)
+                    adb("shell", "input", "keyevent", "4")
+                    time.sleep(2)
+                    screencap(out / "voice-typed.png")
+                    dump_ui(out / "voice-typed2.xml")
+                    tap_node(login_btn)
+                    print("[auto] voice code login submitted")
+                    time.sleep(8)
+                    screencap(out / "voice-login-after.png")
+                    dump_ui(out / "voice-login-after.xml")
+            else:
+                print("[auto] voice code wait timeout")
+            continue
+
         close_login = find_node(nodes, rid="login_close", contains=True)
         login_page = (
             "LoginActivity" in current_activity()
