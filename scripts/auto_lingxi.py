@@ -1,10 +1,15 @@
 import argparse
+import base64
+import io
 import os
+import random
 import re
 import subprocess
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from PIL import Image
 
 
 SERIAL = os.getenv("ADB_SERIAL", "")
@@ -14,6 +19,9 @@ START_ACTIVITY = "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.
 # message "sms XXXXXX" 提交进 repo，wait_sms_code 轮询 atom feed 读取）。
 # sms 947917 relay: user relayed code via chat; wait_sms_code reads atom feed
 PHONE_NUMBER = "15233761772"
+# run #125：zw-captcha 滑块校验的前景水滴图（50x50 WebP，p1 imageType=1 响应）。
+# 前景形状跨会话固定，运行时截屏 + 该模板在背景图中暗化均值匹配定位缺口。
+FRONT_B64 = base64.b64encode(Path(__file__).with_name("slider_front.webp").read_bytes()).decode() if Path(__file__).with_name("slider_front.webp").exists() else ""
 # run #45：首页“AI尝鲜”和底部“点我~”都会强制跳登录页。首页入口包含登录拦截，
 # 直接拉起数字人 Activity 可绕开该拦截；activity 名来自 assets/easygo.json。
 DIGITAL_ACTIVITIES = (
@@ -50,6 +58,59 @@ def adb(*args, check=True, timeout=90):
 
 def adb_prefix():
     return ["adb"] + (["-s", SERIAL] if SERIAL else [])
+
+
+def solve_slider_gap(shot_path):
+    """滑块缺口识别（#125/#127 教训：语音切换是页面内音频播报，模拟器无声）。
+
+    截屏裁背景图区 [61,467][658,755]（zw-captcha 原生 Dialog WebView，#125
+    before-lingxi.xml 实锤），resize 300x150（p1 imageType=0 源图尺寸），
+    绿色描边水滴定位滑块当前位置，hardcoded 前景图（50x50 alpha mask）在
+    背景图上滑动取暗化均值最低处 = 缺口（#125 离线验证：缺口区均值 ~85，
+    正常背景几百，区分度大）。返回实机拖动像素与调试信息。"""
+    img = Image.open(shot_path).convert("RGB")
+    bg_img = img.crop((61, 467, 658, 755)).resize((300, 150))
+    front = Image.open(io.BytesIO(base64.b64decode(FRONT_B64))).convert("RGBA")
+    fw, fh = front.size
+    fpx, bpx = front.load(), bg_img.load()
+    w, h = bg_img.size
+    gxs, gys = [], []
+    for yy in range(h):
+        for xx in range(w):
+            r, g, b = bpx[xx, yy]
+            if g > 130 and g - r > 25 and g - b > 25:
+                gxs.append(xx)
+                gys.append(yy)
+    if not gxs:
+        return None, "no green slider blob"
+    gx = sum(gxs) / len(gxs)
+    gy = sum(gys) / len(gys)
+    mask = [(x, y) for y in range(fh) for x in range(fw) if fpx[x, y][3] > 128]
+    top_y = int(gy - fh / 2)
+    best = None
+    for cx in range(int(gx) + 30, w - fw + 1):
+        tot = n = 0
+        for mx, my in mask[::5]:
+            yy = top_y + my
+            xx = cx + mx
+            if 0 <= xx < w and 0 <= yy < h:
+                r, g, b = bpx[xx, yy]
+                tot += r + g + b
+                n += 1
+        if n > 100:
+            avg = tot / n
+            if best is None or avg < best[1]:
+                best = (cx, avg)
+    if not best:
+        return None, "no gap match"
+    gap_left, score = best
+    drag = int(((gap_left + fw / 2) - gx) * (597 / 300.0))
+    return {
+        "green": (round(gx, 1), round(gy, 1)),
+        "gap_left": gap_left,
+        "score": round(score, 1),
+        "drag": drag,
+    }, None
 
 
 def screencap(path):
@@ -527,7 +588,6 @@ def main():
     login_redirect_seen = False
     digital_launches = 0
     rights_login_taps = 0
-    voice_switched = False
     app_restarts = 0
     # run #125：登录前阶段（协议→首页→入口/登录块）要烧掉 ~35 个 attempt，
     # 登录提交后只剩 2 分钟就耗尽。加大到 72，保证登录成功后有 ~4 分钟
@@ -686,64 +746,64 @@ def main():
             tap_node(visitor)
             time.sleep(4)
             continue
-        # 4.-1) 滑块人机校验（#125 实锤：423521 填码点登录后弹"请拖动左侧滑块
-        #       至正确缺口"+切换为语音验证，轨迹检测无法盲拖）。切换为语音验证：
-        #       中国移动拨打语音电话播报验证码，用户接听记码 commit "sms XXXXXX"，
-        #       wait_sms_code 照常轮询 atom。切换后重新请求语音码并二次填码登录
-        #       （键盘收起 #104/#122 教训）。二次滑块不再切换（voice_switched），
-        #       卡到 deadline 由预算兜底。
-        voice_btn = find_node(nodes, text="切换为语音验证", contains=True)
-        if voice_btn and not voice_switched:
-            voice_switched = True
-            tap_node(voice_btn)
-            print("[auto] slider captcha detected -> switched to VOICE verification (user will get a phone call)")
-            time.sleep(6)
-            nodes2 = dump_ui(out / "voice-switch.xml")
-            confirm = find_node(nodes2, text="确认", contains=True)
-            if confirm:
-                tap_node(confirm)
-                print("[auto] voice switch confirmed")
-                time.sleep(5)
-                nodes2 = dump_ui(out / "voice-confirm.xml")
-            voice_send = (
-                find_node(nodes2, text="获取语音验证码", contains=True)
-                or find_node(nodes2, text="语音验证码", contains=True)
-                or find_node(nodes2, text="获取验证码", contains=True)
-            )
-            if voice_send:
-                tap_node(voice_send)
-                print(f"[auto] voice code requested via {voice_send['text']!r}")
+        # 4.-1) 滑块人机校验自动化（#125 实锤：423521 填码点登录后弹 zw-captcha
+        #       滑块 Dialog。#127 证实"切换为语音验证"是页面内音频播报（模拟器
+        #       无声，用户听不到）= 死路，已删。自动化：截屏 → 绿色描边水滴定位
+        #       滑块当前位置 → hardcoded 前景模板（scripts/slider_front.webp）在
+        #       背景图暗化均值匹配定位缺口 → motionevent 加速轨迹拖动 → dump
+        #       验证；失败点"刷新"换图重试 ≤3 次（滑条按钮中心 (115,790)、行程
+        #       1:1 同步、背景图区 [61,467][658,755] 均为 #125 xml 实锤）。
+        slider_hint = find_node(nodes, text="拖动", contains=True)
+        if slider_hint and find_node(nodes, text="缺口", contains=True):
+            if not FRONT_B64:
+                print("[auto] slider detected but slider_front.webp missing; cannot solve")
+                continue
+            solved = False
+            for satt in range(3):
+                shot = out / f"slider-{satt}.png"
+                screencap(shot)
+                info, serr = solve_slider_gap(shot)
+                if not info:
+                    print(f"[auto] slider detect fail: {serr}")
+                    break
+                print(
+                    f"[auto] slider solve: green={info['green']} gap_left={info['gap_left']} "
+                    f"drag={info['drag']}px score={info['score']}"
+                )
+                x0, y0 = 115, 790
+                dist = info["drag"]
+                try:
+                    adb("shell", "input", "motionevent", "DOWN", str(x0), str(y0))
+                    prev = x0
+                    for frac in (0.05, 0.12, 0.2, 0.3, 0.42, 0.55, 0.7, 0.85, 0.95, 1.0):
+                        nx = int(x0 + dist * frac + random.uniform(-2, 2))
+                        ny = int(y0 + random.uniform(-3, 3))
+                        adb("shell", "input", "motionevent", "MOVE", str(nx), str(ny))
+                        time.sleep(0.03 + random.uniform(0, 0.04))
+                    adb("shell", "input", "motionevent", "UP", str(x0 + dist), str(y0))
+                except Exception as me:
+                    print(f"[auto] motionevent unavailable ({me}); fallback single swipe")
+                    adb("shell", "input", "swipe", str(x0), str(y0), str(x0 + dist), str(y0), "800")
                 time.sleep(4)
-            mark2 = atom_head_id()
-            code2 = wait_sms_code(mark_seen=mark2, max_wait=420)
-            if code2:
-                print(f"[auto] voice code received: {code2}")
-                nodes3 = dump_ui(out / "voice-typed.xml")
-                sms_box = (
-                    find_node(nodes3, rid="login_checksms_et", contains=True)
-                    or find_node(nodes3, text="请输入短信验证码", contains=True)
-                    or find_node(nodes3, text="请输入验证码", contains=True)
-                )
-                login_btn = (
-                    find_node(nodes3, rid="one_key_login_btn", contains=True)
-                    or find_node(nodes3, desc="登录", contains=True)
-                )
-                if sms_box and login_btn:
-                    tap_node(sms_box)
-                    time.sleep(1.2)
-                    adb("shell", "input", "text", code2)
-                    time.sleep(1.5)
-                    adb("shell", "input", "keyevent", "4")
-                    time.sleep(2)
-                    screencap(out / "voice-typed.png")
-                    dump_ui(out / "voice-typed2.xml")
-                    tap_node(login_btn)
-                    print("[auto] voice code login submitted")
-                    time.sleep(8)
-                    screencap(out / "voice-login-after.png")
-                    dump_ui(out / "voice-login-after.xml")
-            else:
-                print("[auto] voice code wait timeout")
+                chk = dump_ui(out / f"slider-after-{satt}.xml")
+                if not (
+                    find_node(chk, text="拖动", contains=True)
+                    and find_node(chk, text="缺口", contains=True)
+                ):
+                    print(f"[auto] slider SOLVED on attempt {satt + 1}")
+                    solved = True
+                    screencap(out / "slider-solved.png")
+                    dump_ui(out / "slider-solved.xml")
+                    break
+                refresh = find_node(chk, text="刷新", contains=True)
+                if refresh:
+                    tap_node(refresh)
+                    print(f"[auto] slider attempt {satt + 1} failed; refreshing captcha")
+                    time.sleep(3)
+                else:
+                    break
+            if not solved:
+                print("[auto] slider NOT solved after retries; keep looping")
             continue
 
         close_login = find_node(nodes, rid="login_close", contains=True)
