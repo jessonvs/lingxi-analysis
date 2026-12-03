@@ -27,15 +27,22 @@ DIGITAL_ACTIVITIES = (
 
 def adb(*args, check=True, timeout=90):
     cmd = ["adb"] + (["-s", SERIAL] if SERIAL else []) + list(args)
-    result = subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-    )
+    try:
+        result = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        # run114：登录成功回首页后 dumpsys window 偶发挂死（>20s），TimeoutExpired
+        # 直接炸掉整个脚本（exit 1），而登录/抓包链路其实已通。自动化各环节都
+        # 能容忍空输出（下一轮重试），宁可降级也不崩。
+        print(f"[auto] adb timeout: {' '.join(args)[:120]}")
+        return ""
     if check and result.returncode != 0:
         raise RuntimeError(f"adb {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout
@@ -361,6 +368,15 @@ def close_popups(nodes):
             print("[auto] language switch popup dismissed via top X")
             time.sleep(2)
             return True
+    # run114：登录成功回首页后"账单查询提醒"促销弹窗（img_close 无文字，
+    # 按钮是"查看卡券/账单查询"）遮住首页，原有关键词全匹配不上，还把
+    # 坐标兜底引去点被遮挡的悬浮球。
+    promo_close = find_node(nodes, rid="img_close", contains=True)
+    if promo_close and promo_close["clickable"]:
+        tap_node(promo_close)
+        print("[auto] promo popup dismissed via img_close")
+        time.sleep(1.5)
+        return True
     for node in nodes:
         label = node["desc"] or node["text"]
         rid = node["rid"]
@@ -558,9 +574,13 @@ def main():
                 webview_round += 1
                 print(f"[auto] policy WebView round {webview_round} opened; waiting for load")
             dump_ui(out / f"policy-webview-{webview_round}.xml")
-            (out / f"policy-webview-{webview_round}.png").write_bytes(
-                subprocess.check_output(adb_prefix() + ["exec-out", "screencap", "-p"], timeout=30)
-            )
+            # run114 教训：任何 adb/子进程异常都不该炸掉主循环
+            try:
+                (out / f"policy-webview-{webview_round}.png").write_bytes(
+                    subprocess.check_output(adb_prefix() + ["exec-out", "screencap", "-p"], timeout=30)
+                )
+            except (subprocess.SubprocessError, OSError):
+                pass
             policy_loaded = (
                 find_node(nodes, text="儿童隐私", contains=True)
                 or find_node(nodes, text="隐私保护须知", contains=True)
