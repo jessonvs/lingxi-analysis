@@ -986,6 +986,29 @@ def main():
                 home_ready_rounds = 0
                 continue
 
+        # run #117：悬浮球坐标点击对页面状态敏感（#114/#116 一发命中，#117 六发
+        # 全空、球未响应）。两轮坐标预算耗尽后改走确定性路径：直接拉起数字人
+        # Activity（run #45/#49 验证过组件名）。未登录会被登录页拦截——登录块
+        # 处理完短信登录后，下一轮再拉即直进灵犀页；已登录则当场直进。
+        if (
+            entry is None
+            and coordinate_taps >= 6
+            and digital_launches < 3
+            and (home_ready_rounds >= 1 or attempt >= 6)
+        ):
+            digital_launches += 1
+            coordinate_taps = 0  # 允许 direct launch 失败后再试坐标兜底
+            activity = DIGITAL_ACTIVITIES[digital_launches - 1]
+            print(f"[auto] direct launch fallback {digital_launches}/3: {activity}")
+            launch_digital_activity(activity, out)
+            time.sleep(5)
+            probe, _ = wait_for(is_lingxi_page, timeout=8, interval=2, dump_path=None)
+            if probe:
+                print("[auto] lingxi page opened via direct launch")
+                coord_opened = True
+                break
+            continue
+
         # run #46：首页内容会动态轮播/横滑，固定坐标会误点到“携号转入”等 H5。
         # 坐标兜底已改为悬浮球定向尝试（见上），此处保留空轮观察。
         time.sleep(2)
