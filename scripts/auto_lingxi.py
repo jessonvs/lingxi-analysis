@@ -12,7 +12,7 @@ APP_PACKAGE = "com.greenpoint.android.mc10086.activity"
 START_ACTIVITY = "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity"
 # run #91：用户提供测试手机号，走短信验证码登录（agent 把验证码以 commit
 # message "sms XXXXXX" 提交进 repo，wait_sms_code 轮询 atom feed 读取）。
-# sms 817770 relay: user relayed code via chat; wait_sms_code reads atom feed
+# sms 655194 relay: user relayed code via chat; wait_sms_code reads atom feed
 PHONE_NUMBER = "15233761772"
 # run #45：首页“AI尝鲜”和底部“点我~”都会强制跳登录页。首页入口包含登录拦截，
 # 直接拉起数字人 Activity 可绕开该拦截；activity 名来自 assets/easygo.json。
