@@ -486,7 +486,14 @@ def main():
                 low = f.read().lower()
         except OSError:
             return False
-        return (b"lingxi" in low) or (b"digitalperson" in low) or (b"/aigc" in low)
+        # run #110：首页推荐/SDK 配置流量会带 "lingxi"/"digitalperson"/"aigc"
+        # 字样，导致脚本误判灵犀已打开而提前 break（attempt=00 后 28 秒就
+        # RuntimeError）。改用 #104 实锤只在灵犀页出现的接口关键词。
+        return (
+            b"digitalhuman" in low
+            or b"xjhrobotapi" in low
+            or b"aijssdk/engine" in low
+        )
 
     # 设备就绪等待：fallback 容器可能刚 boot 完，adb/uiautomator 需要几秒稳定（run #32 教训）
     for _ in range(36):
