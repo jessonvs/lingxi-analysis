@@ -914,6 +914,13 @@ def main():
             time.sleep(1.5)
             adb("shell", "input", "text", PHONE_NUMBER)
             time.sleep(1.5)
+            # run #122 实锤（h5-login-filled.png）：号码成功进框，但软键盘
+            # 弹出遮挡页面下半部（协议框 y912-936、获取验证码 y610-686 的
+            # tap 全打在键盘上），且页面被顶起布局位移 → 协议没勾 → H5 校验
+            # 拦截，验证码请求从未发出（flows 无 sendMsg）。#104 同款教训：
+            # input focus 时 keyevent 4 只收键盘不退页，收起后布局复原。
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(2)
             # 粘贴授权弹窗兜底（input focus 触发系统剪贴板授权）
             allow_nodes = dump_ui(out / "h5-allow-check.xml")
             allow = find_node(allow_nodes, text="允许", contains=True)
@@ -937,6 +944,9 @@ def main():
                 time.sleep(1.5)
                 adb("shell", "input", "text", code)
                 time.sleep(1.5)
+                # 键盘again遮挡登录按钮（y808），收起后再点（#104 同款）
+                adb("shell", "input", "keyevent", "4")
+                time.sleep(2)
                 screencap(out / "h5-login-typed.png")
                 dump_ui(out / "h5-login-typed.xml")
                 tap_node(h5c(359, 808))  # 登录按钮
