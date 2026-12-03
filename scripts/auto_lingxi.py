@@ -489,11 +489,10 @@ def main():
         # run #110：首页推荐/SDK 配置流量会带 "lingxi"/"digitalperson"/"aigc"
         # 字样，导致脚本误判灵犀已打开而提前 break（attempt=00 后 28 秒就
         # RuntimeError）。改用 #104 实锤只在灵犀页出现的接口关键词。
-        return (
-            b"digitalhuman" in low
-            or b"xjhrobotapi" in low
-            or b"aijssdk/engine" in low
-        )
+        # run #113：首页预热也会加载 psieappaijssdk/engine 的 JS（ruleEngine/
+        # diyEngine），"aijssdk/engine" 不是灵犀页旁证——attempt=02 坐标兜底段
+        # 因它提前 break，登录块永远走不到。只保留灵犀聊天接口域名关键词。
+        return b"digitalhuman" in low or b"xjhrobotapi" in low
 
     # 设备就绪等待：fallback 容器可能刚 boot 完，adb/uiautomator 需要几秒稳定（run #32 教训）
     for _ in range(36):
@@ -970,6 +969,15 @@ def main():
             time.sleep(1.5)
             break
         time.sleep(2)
+
+    # run #113：灵犀未真正打开时（误判 break 落在登录页），盲目 input text 会把
+    # 消息填进登录页手机号框（typed.xml 实锤）。发送前强制校验当前页是灵犀页，
+    # 否则带证据失败，宁可响亮报错也不污染登录表单。
+    guard_nodes = dump_ui(out / "pre-typed.xml")
+    if not is_lingxi_page(guard_nodes):
+        raise RuntimeError(
+            f"发送前校验失败：当前页面不是灵犀页 top={current_activity()[:120]}（证据 pre-typed.xml）"
+        )
 
     adb("shell", "input", "text", args.text.replace(" ", "%s"))
     time.sleep(1)
