@@ -725,6 +725,9 @@ jobs:
 
       - name: Collect crash diagnostics
         if: always()
+        # run #138：该步骤 adb 卡死会把后面的 flows 导出全部连累掉（65 分钟
+        # job 超时取消，artifact 全丢）。加 5 分钟步骤级超时保住后续步骤。
+        timeout-minutes: 5
         run: |
           mkdir -p analysis-run
           adb -s 127.0.0.1:15555 shell "ls -l /data/tombstones 2>&1" > analysis-run/tombstones-ls.txt || true
