@@ -402,13 +402,16 @@ jobs:
           # 一致（同一镜像），设备指纹稳定，服务端会话应保持有效。还原失败或会话
           # 失效时，登录块仍会兜底走短信流程。
           PKG=com.greenpoint.android.mc10086.activity
-          HTTP=$(curl -s -w "%{http_code}" -H "Authorization: Bearer $GITHUB_TOKEN" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" -o /tmp/arts.json || true)
-          echo "artifacts API http=$HTTP body_head=$(head -c 120 /tmp/arts.json 2>/dev/null)" | tee analysis-run/login-restore.txt
+          # run #135：curl+GITHUB_TOKEN 在 runner 上 401（疑被 WARP 步骤设置的
+          # 代理环境变量劫持）。改用 gh CLI（自带认证）并显式剥离代理变量。
+          CLEAN_ENV="env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy -u HTTPS_PROXY2"
+          $CLEAN_ENV gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" > /tmp/arts.json 2>/tmp/gh.err
+          GHC=$?
+          echo "gh api rc=$GHC body_head=$(head -c 120 /tmp/arts.json 2>/dev/null)" | tee analysis-run/login-restore.txt
           ART=$(python3 -c "import json; d=json.load(open('/tmp/arts.json')); arts=[a for a in d.get('artifacts',[]) if a.get('name')=='lingxi-login-data' and a.get('expired') is False]; arts.sort(key=lambda a: a['created_at'], reverse=True); print(arts[0]['id'] if arts else '')" 2>/dev/null || echo "")
           if [ -n "$ART" ]; then
-            curl -sL -H "Authorization: Bearer $GITHUB_TOKEN" -o /tmp/login-data.zip \
-              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$ART/zip"
+            $CLEAN_ENV gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$ART/zip" > /tmp/login-data.zip 2>/tmp/gh2.err || true
+            ls -la /tmp/login-data.zip | tee -a analysis-run/login-restore.txt
             rm -rf /tmp/login-data && mkdir -p /tmp/login-data
             (cd /tmp/login-data && unzip -oq /tmp/login-data.zip || true)
             if [ -f /tmp/login-data/appdata.tar.gz ]; then
