@@ -1,6 +1,7 @@
 import argparse
 import base64
 import io
+import math
 import os
 import random
 import re
@@ -759,7 +760,7 @@ def main():
                 print("[auto] slider detected but slider_front.webp missing; cannot solve")
                 continue
             solved = False
-            for satt in range(3):
+            for satt in range(5):
                 shot = out / f"slider-{satt}.png"
                 screencap(shot)
                 info, serr = solve_slider_gap(shot)
@@ -773,19 +774,45 @@ def main():
                 x0, y0 = 115, 790
                 dist = info["drag"]
                 try:
-                    adb("shell", "input", "motionevent", "DOWN", str(x0), str(y0))
-                    prev = x0
-                    for frac in (0.05, 0.12, 0.2, 0.3, 0.42, 0.55, 0.7, 0.85, 0.95, 1.0):
-                        nx = int(x0 + dist * frac + random.uniform(-2, 2))
-                        ny = int(y0 + random.uniform(-3, 3))
-                        adb("shell", "input", "motionevent", "MOVE", str(nx), str(ny))
-                        time.sleep(0.03 + random.uniform(0, 0.04))
-                    adb("shell", "input", "motionevent", "UP", str(x0 + dist), str(y0))
+                    # run #132：服务端行为检测拒绝机械轨迹（10 点匀速 0.3-0.7s，
+                    # "您的验证不通过"）。拟人化：按压停顿 → 26 点 ease-in-out
+                    # （慢-快-慢）+ 8-14px 过冲回落 + 微抖动 → 停顿 → UP 停在精确
+                    # 目标。单条 adb shell 串联省传输延迟。
+                    target = x0 + dist
+                    over = target + random.randint(8, 14)
+                    steps = 26
+                    chain = f"input motionevent DOWN {x0} {y0}; sleep {random.uniform(0.2, 0.4):.2f}"
+                    for i in range(1, steps + 1):
+                        t = i / steps
+                        e = 0.5 - 0.5 * math.cos(math.pi * t)
+                        px = int(x0 + (over - x0) * e)
+                        py = int(y0 + random.uniform(-2, 2))
+                        chain += f"; input motionevent MOVE {px} {py}; sleep {random.uniform(0.015, 0.05):.2f}"
+                    chain += f"; input motionevent MOVE {target} {y0}; sleep {random.uniform(0.1, 0.25):.2f}; input motionevent UP {target} {y0}"
+                    adb("shell", chain, timeout=90)
                 except Exception as me:
                     print(f"[auto] motionevent unavailable ({me}); fallback single swipe")
                     adb("shell", "input", "swipe", str(x0), str(y0), str(x0 + dist), str(y0), "800")
                 time.sleep(4)
                 chk = dump_ui(out / f"slider-after-{satt}.xml")
+                if find_node(chk, text="验证不通过", contains=True):
+                    # run #132：拖动被服务端拒绝会弹"验证不通过"对话框，必须点掉
+                    # 再刷新，否则 SOLVED 判断误报（弹窗让"拖动/缺口"节点消失）。
+                    print(f"[auto] slider attempt {satt + 1}: server rejected drag")
+                    retry_btn = (
+                        find_node(chk, text="确认", contains=True)
+                        or find_node(chk, text="确定", contains=True)
+                        or find_node(chk, text="重新尝试", contains=True)
+                        or find_node(chk, text="重试", contains=True)
+                    )
+                    if retry_btn:
+                        tap_node(retry_btn)
+                        time.sleep(2)
+                    refresh = find_node(dump_ui(out / f"slider-refresh-{satt}.xml"), text="刷新", contains=True)
+                    if refresh:
+                        tap_node(refresh)
+                        time.sleep(3)
+                    continue
                 if not (
                     find_node(chk, text="拖动", contains=True)
                     and find_node(chk, text="缺口", contains=True)
@@ -794,6 +821,14 @@ def main():
                     solved = True
                     screencap(out / "slider-solved.png")
                     dump_ui(out / "slider-solved.xml")
+                    # run #132：滑块过了服务端校验才算登录成功——轮询离开
+                    # LoginActivity 写 LOGIN_OK（checkpoint 上传依据）。
+                    for _ in range(6):
+                        if "LoginActivity" not in current_activity():
+                            (out / "LOGIN_OK").write_text("home-after-slider", encoding="utf-8")
+                            print("[auto] LOGIN_OK marker written (slider passed)")
+                            break
+                        time.sleep(5)
                     break
                 refresh = find_node(chk, text="刷新", contains=True)
                 if refresh:
