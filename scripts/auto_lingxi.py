@@ -1344,18 +1344,57 @@ def main():
 
     adb("shell", "input", "text", args.text.replace(" ", "%s"))
     time.sleep(1)
-    nodes = dump_ui(out / "typed.xml")
-    send = find_node(nodes, desc="发送", contains=True) or find_node(nodes, text="发送", contains=True)
-    if send and send["clickable"]:
-        tap_node(send)
-        print(f"[auto] send tapped: bounds={send['bounds']}")
-    else:
+    # run #133：输入后被推送弹窗（"已订业务提醒/查账单/去查看"）盖住，发送按钮
+    # 点不到，keyevent 66 兜底也无效。发送改为带弹窗清理的重试循环：检测到弹窗
+    # 先 BACK/点 X 关掉，确认灵犀页恢复后找"发送"按钮，输入框变空 = 已发出。
+    sent = False
+    for satt in range(4):
+        nodes = dump_ui(out / f"send-try-{satt}.xml")
+        popup = (
+            find_node(nodes, text="已订业务提醒", contains=True)
+            or find_node(nodes, text="去查看", contains=True)
+        )
+        if popup:
+            print(f"[auto] push popup detected; dismissing (try {satt + 1}/4)")
+            xnode = (
+                find_node(nodes, desc="关闭", contains=True)
+                or find_node(nodes, text="关闭", contains=True)
+                or find_node(nodes, desc="取消", contains=True)
+                or find_node(nodes, text="取消", contains=True)
+            )
+            if xnode:
+                tap_node(xnode)
+            else:
+                adb("shell", "input", "keyevent", "4")
+            time.sleep(2)
+            # 关掉弹窗后输入框里的文字可能被清掉，重新输入一次再试发送
+            nodes = dump_ui(out / f"send-recheck-{satt}.xml")
+            if not (find_node(nodes, text=args.text, contains=True) or find_node(nodes, text="发送", contains=True)):
+                if find_node(nodes, rid="full_screen_keypans_input", contains=True) or find_node(nodes, text="请输入", contains=True):
+                    adb("shell", "input", "text", args.text.replace(" ", "%s"))
+                    time.sleep(1)
+        nodes = dump_ui(out / f"send-{satt}.xml")
+        send = find_node(nodes, desc="发送", contains=True) or find_node(nodes, text="发送", contains=True)
+        if send and send["clickable"]:
+            tap_node(send)
+            print(f"[auto] send tapped: bounds={send['bounds']}")
+            sent = True
+            break
         input_node = find_node(nodes, rid="full_screen_keypans_input", contains=True)
         if input_node:
             x1, y1, x2, y2 = input_node["bounds"]
             adb("shell", "input", "tap", str(min(1070, x2 + 120)), str((y1 + y2) // 2))
+            time.sleep(2)
+            # 点击发送位后验证：输入框文字被清掉才算发出
+            check = dump_ui(out / f"send-verify-{satt}.xml")
+            if not (find_node(check, text=args.text, contains=True)):
+                print(f"[auto] message appears sent (input cleared) try {satt + 1}/4")
+                sent = True
+                break
         else:
             adb("shell", "input", "keyevent", "66")
+        time.sleep(2)
+    print(f"[auto] send loop done; sent={sent}")
 
     time.sleep(15)
     nodes = dump_ui(out / "after-send.xml")
