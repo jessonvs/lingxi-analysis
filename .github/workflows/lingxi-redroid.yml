@@ -438,6 +438,15 @@ jobs:
                 adb -s 127.0.0.1:15555 shell "chown -R $APP_UID:$APP_UID /data/user/0/$PKG" || true
               fi
               adb -s 127.0.0.1:15555 shell "ls /data/user/0/$PKG/shared_prefs/ 2>&1 | head -8" >> analysis-run/login-restore.txt 2>&1 || true
+              # run #139：android_id 随 checkpoint 写回（redroid 每容器随机生成，
+              # 服务端会话疑似绑定它——写回后验证免登录是否成立）。
+              if [ -f /tmp/login-data/android_id.txt ]; then
+                AID=$(tr -d '\r\n ' < /tmp/login-data/android_id.txt)
+                if [ -n "$AID" ]; then
+                  adb -s 127.0.0.1:15555 shell "settings put secure android_id $AID" || true
+                  echo "android_id restored: $AID" | tee -a analysis-run/login-restore.txt
+                fi
+              fi
               echo "login checkpoint restored" | tee -a analysis-run/login-restore.txt
             else
               echo "checkpoint zip missing appdata.tar.gz" | tee -a analysis-run/login-restore.txt
@@ -580,8 +589,9 @@ jobs:
             fi
             MITM_MODE_ARGS="--mode upstream:http://127.0.0.1:8081"
           fi
-          # flow_detail=2 会记录 TLS/CONNECT 失败；run #40 的 -q 把 WebView 失败原因全吞了。
-          nohup mitmdump $MITM_MODE_ARGS --listen-host 0.0.0.0 --listen-port 8080 --set ssl_insecure=true --set flow_detail=2 -w flows.mitm > mitmproxy.log 2>&1 &
+          # run #40 的 -q 教训保留 flow_detail=2；run #139 起 -s 挂载主机重写插件
+          # （10086.online-cmcc.cn:20010 → wx.10086.cn，灵犀 H5 网关失联修复）。
+          nohup mitmdump $MITM_MODE_ARGS -s scripts/mitm_rewrite.py --listen-host 0.0.0.0 --listen-port 8080 --set ssl_insecure=true --set flow_detail=2 -w flows.mitm > mitmproxy.log 2>&1 &
           echo $! > mitmproxy.pid
           sleep 2
           # 验证 mitmproxy 全链路（含 upstream）可达 10086
@@ -709,6 +719,11 @@ jobs:
             adb -s 127.0.0.1:15555 shell "ls -la /data/local/tmp/appdata.tar.gz" || true
             adb -s 127.0.0.1:15555 pull /data/local/tmp/appdata.tar.gz analysis-run/appdata.tar.gz || true
             ls -la analysis-run/appdata.tar.gz || true
+            # run #139：还原了应用数据但服务端会话仍失效（疑似 redroid 每容器
+            # 随机生成 android_id，会话绑定它）。随 checkpoint 一起采集，restore
+            # 步骤写回，验证会话是否随之存活。
+            adb -s 127.0.0.1:15555 shell "settings get secure android_id" > analysis-run/android_id.txt 2>/dev/null || true
+            echo "android_id snapshot: $(cat analysis-run/android_id.txt 2>/dev/null)"
           else
             echo "no LOGIN_OK marker; skip snapshot"
           fi
@@ -719,7 +734,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: lingxi-login-data
-          path: analysis-run/appdata.tar.gz
+          path: |
+            analysis-run/appdata.tar.gz
+            analysis-run/android_id.txt
           if-no-files-found: ignore
           retention-days: 30
 
