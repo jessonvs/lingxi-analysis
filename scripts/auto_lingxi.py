@@ -1342,6 +1342,19 @@ def main():
             f"发送前校验失败：当前页面不是灵犀页 top={current_activity()[:120]}（证据 pre-typed.xml）"
         )
 
+    # run #134：灵犀 WebView 可能"加载失败，请重试"（WARP 瞬态断流），原生壳
+    # 节点仍在所以 is_lingxi_page 误通过。检测到失败页就点"重新加载"重试。
+    for _ in range(3):
+        nodes = dump_ui(out / "lingxi-loadcheck.xml")
+        if find_node(nodes, text="加载失败", contains=True):
+            reload = find_node(nodes, text="重新加载", contains=True)
+            if reload:
+                tap_node(reload)
+                print("[auto] lingxi page load failed; tapped reload")
+                time.sleep(8)
+                continue
+        break
+
     adb("shell", "input", "text", args.text.replace(" ", "%s"))
     time.sleep(1)
     # run #133：输入后被推送弹窗（"已订业务提醒/查账单/去查看"）盖住，发送按钮
