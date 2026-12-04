@@ -1344,16 +1344,23 @@ def main():
 
     # run #134：灵犀 WebView 可能"加载失败，请重试"（WARP 瞬态断流），原生壳
     # 节点仍在所以 is_lingxi_page 误通过。检测到失败页就点"重新加载"重试。
-    for _ in range(3):
+    # run #139：坏主机（10086.online-cmcc.cn:20010）重载救不回来——重试后仍
+    # 失败必须响亮报错，不能默默 sent=False 浪费一次 run。
+    load_ok = True
+    for _ in range(4):
         nodes = dump_ui(out / "lingxi-loadcheck.xml")
         if find_node(nodes, text="加载失败", contains=True):
+            load_ok = False
             reload = find_node(nodes, text="重新加载", contains=True)
             if reload:
                 tap_node(reload)
                 print("[auto] lingxi page load failed; tapped reload")
-                time.sleep(8)
+                time.sleep(10)
                 continue
+        load_ok = True
         break
+    if not load_ok:
+        raise RuntimeError("灵犀 H5 加载失败（4 次重载无效，查网关连通性/mitm_rewrite）")
 
     adb("shell", "input", "text", args.text.replace(" ", "%s"))
     time.sleep(1)
