@@ -18,7 +18,7 @@ APP_PACKAGE = "com.greenpoint.android.mc10086.activity"
 START_ACTIVITY = "com.greenpoint.android.mc10086.activity/com.mc10086.cmcc.base.StartPageActivity"
 # run #91：用户提供测试手机号，走短信验证码登录（agent 把验证码以 commit
 # message "sms XXXXXX" 提交进 repo，wait_sms_code 轮询 atom feed 读取）。
-# sms 156831 relay: user relayed code via chat; wait_sms_code reads atom feed
+# sms 364352 relay: user relayed code via chat; wait_sms_code reads atom feed
 PHONE_NUMBER = "15233761772"
 # run #125：zw-captcha 滑块校验的前景水滴图（50x50 WebP，p1 imageType=1 响应）。
 # 前景形状跨会话固定，运行时截屏 + 该模板在背景图中暗化均值匹配定位缺口。
