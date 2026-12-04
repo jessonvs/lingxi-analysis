@@ -404,14 +404,24 @@ jobs:
           PKG=com.greenpoint.android.mc10086.activity
           # run #135：curl+GITHUB_TOKEN 在 runner 上 401（疑被 WARP 步骤设置的
           # 代理环境变量劫持）。改用 gh CLI（自带认证）并显式剥离代理变量。
-          CLEAN_ENV="env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy -u HTTPS_PROXY2"
-          $CLEAN_ENV gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" > /tmp/arts.json 2>/tmp/gh.err
-          GHC=$?
-          echo "gh api rc=$GHC body_head=$(head -c 120 /tmp/arts.json 2>/dev/null)" | tee analysis-run/login-restore.txt
+          # run #136：步骤是 bash -e，gh 失败会直接终止整步——改 if/else 并打印
+          # gh 错误详情（/tmp/gh.err）。
+          CLEAN_ENV="env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy"
+          if $CLEAN_ENV gh auth status > /tmp/ghauth.out 2>&1; then
+            echo "gh auth: OK" | tee analysis-run/login-restore.txt
+          else
+            echo "gh auth FAILED: $(head -c 200 /tmp/ghauth.out)" | tee analysis-run/login-restore.txt
+          fi
+          if $CLEAN_ENV gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" > /tmp/arts.json 2>/tmp/gh.err; then
+            echo "gh api OK body=$(head -c 120 /tmp/arts.json)" | tee -a analysis-run/login-restore.txt
+          else
+            echo "gh api FAILED err=$(head -c 300 /tmp/gh.err)" | tee -a analysis-run/login-restore.txt
+          fi
           ART=$(python3 -c "import json; d=json.load(open('/tmp/arts.json')); arts=[a for a in d.get('artifacts',[]) if a.get('name')=='lingxi-login-data' and a.get('expired') is False]; arts.sort(key=lambda a: a['created_at'], reverse=True); print(arts[0]['id'] if arts else '')" 2>/dev/null || echo "")
+          echo "checkpoint artifact: ${ART:-none}" | tee -a analysis-run/login-restore.txt
           if [ -n "$ART" ]; then
-            $CLEAN_ENV gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$ART/zip" > /tmp/login-data.zip 2>/tmp/gh2.err || true
-            ls -la /tmp/login-data.zip | tee -a analysis-run/login-restore.txt
+            if $CLEAN_ENV gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$ART/zip" > /tmp/login-data.zip 2>/tmp/gh2.err; then
+              ls -la /tmp/login-data.zip | tee -a analysis-run/login-restore.txt
             rm -rf /tmp/login-data && mkdir -p /tmp/login-data
             (cd /tmp/login-data && unzip -oq /tmp/login-data.zip || true)
             if [ -f /tmp/login-data/appdata.tar.gz ]; then
@@ -428,6 +438,9 @@ jobs:
               echo "login checkpoint restored" | tee -a analysis-run/login-restore.txt
             else
               echo "checkpoint zip missing appdata.tar.gz" | tee -a analysis-run/login-restore.txt
+            fi
+            else
+              echo "checkpoint zip download FAILED err=$(head -c 300 /tmp/gh2.err)" | tee -a analysis-run/login-restore.txt
             fi
           fi
           true
