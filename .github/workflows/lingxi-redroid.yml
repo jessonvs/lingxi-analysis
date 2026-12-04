@@ -395,6 +395,9 @@ jobs:
 
       - name: Restore logged-in app data (checkpoint from previous run)
         if: success()
+        # run #137：gh CLI 在 runner 上不读 GITHUB_TOKEN，必须显式 GH_TOKEN
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # run #116：人脸风控让每次 run 都要短信登录（今日已触发两次）。登录成功
           # 的 run 会上传应用数据 checkpoint（LOGIN_OK 标记触发），本步骤在 App
