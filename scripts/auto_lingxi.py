@@ -1473,7 +1473,6 @@ def main():
             nodes, rid="cmcc_digital_keypans_input", contains=True
         )
         if input_node:
-        if input_node:
             x1, y1, x2, y2 = input_node["bounds"]
             adb("shell", "input", "tap", str(min(1070, x2 + 120)), str((y1 + y2) // 2))
             time.sleep(2)
