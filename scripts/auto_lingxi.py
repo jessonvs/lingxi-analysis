@@ -1314,6 +1314,9 @@ def main():
         # run104 实锤：灵犀页默认语音模式（节点只有 cmcc_digital_* tab 和
         # change_voice_or_keyan 切换钮，无输入框 EditText）→ 先切键盘模式再找输入框
         switch = find_node(nodes, rid="cmcc_digital_change_voice_or_keyan", contains=True)
+        if switch is None:
+            # #141 实锤：12.1.2 UI 的切换钮 rid 是 cmcc_digital_keypan_btn
+            switch = find_node(nodes, rid="cmcc_digital_keypan_btn", contains=True)
         if switch:
             tap_node(switch)
             print("[auto] voice->keyboard mode switched")
@@ -1327,6 +1330,16 @@ def main():
             find_node(nodes, rid="full_screen_keypans_input", contains=True)
             or find_node(nodes, text="请输入", contains=True)
         )
+        if input_node is None:
+            # #141：第二段兜底同样补 keypan_btn（12.1.2 的语音→键盘切换钮）
+            switch = find_node(nodes, rid="cmcc_digital_keypan_btn", contains=True) or find_node(
+                nodes, rid="cmcc_digital_change_voice_or_keyan", contains=True
+            )
+            if switch:
+                tap_node(switch)
+                print("[auto] voice->keyboard mode switched (page2 loop)")
+                time.sleep(2)
+                continue
         if input_node:
             tap_node(input_node)
             time.sleep(1.5)
