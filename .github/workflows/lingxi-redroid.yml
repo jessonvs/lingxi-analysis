@@ -820,6 +820,38 @@ jobs:
           except Exception as e:
               print("flows slim ERR:", e)
           PYSLIM
+          # run147：灵犀聊天 API token 自动提取 —— /lingxi/api/v1/chat 的
+          # authToken header 可直接复用（dsh_bridge.py 反代依赖），连同 sessionId
+          # 一起写入 lingxi-auth.json 进 diag bundle，失效时重跑 CI 刷新。
+          python3 - <<'PYAUTH'
+          #!/usr/bin/env python3
+          import json, re
+          try:
+              with open("analysis-run/flows.json") as f:
+                  d = json.load(f)
+              auth = None
+              for x in d:
+                  if "/lingxi/api/v1/chat" in x.get("url", "") and x.get("method") == "POST":
+                      h = x.get("request_headers") or {}
+                      tok = None
+                      for hk, hv in h.items():
+                          if hk.lower() == "authtoken":
+                              tok = hv
+                              break
+                      if tok:
+                          try:
+                              body = json.loads(x.get("request_content") or "{}")
+                          except Exception:
+                              body = {}
+                          auth = {"authToken": tok, "sessionId": body.get("sessionId", ""),
+                                  "sdkAppkey": "zgydAppSDK", "capturedAt": x.get("url", "")}
+                          break
+              with open("/tmp/diag/lingxi-auth.json", "w") as f:
+                  json.dump(auth or {"authToken": None, "note": "no chat flow captured"}, f, indent=1)
+              print("lingxi-auth:", "captured" if auth else "NOT captured")
+          except Exception as e:
+              print("auth extract ERR:", e)
+          PYAUTH
           tar -czf diag-bundle.tar.gz -C /tmp diag
           ls -lh diag-bundle.tar.gz || true
       - name: Upload slim diagnostics
