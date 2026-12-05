@@ -193,6 +193,48 @@ def tap_node(node):
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 
+def find_login_button(nodes):
+    """登录按钮查找（#142 教训）：停机提示弹窗的 message 文本节点含"登录"
+    字样（"…人脸识别登录。"），contains 匹配会点中它造成假提交。先精确
+    rid/短文本匹配，绝不返回长文本弹窗节点。"""
+    btn = find_node(nodes, rid="one_key_login_btn", contains=True)
+    if btn:
+        return btn
+    for node in nodes:
+        label = (node["text"] or node["desc"]).strip()
+        if label in ("登录", "登 录", "登录]") and node["clickable"]:
+            return node
+    for node in nodes:
+        rid = node["rid"].lower()
+        label = (node["text"] or node["desc"]).strip()
+        if "login" in rid and "btn" in rid and len(label) <= 8:
+            return node
+    for node in nodes:
+        label = (node["text"] or node["desc"]).strip()
+        if "登录" in label and len(label) <= 6 and node["clickable"]:
+            return node
+    return None
+
+
+def dismiss_login_popup(nodes, out, tag):
+    """登录页"停机等异常状态/人脸识别"提示弹窗（#142 实锤）：点取消关掉，
+    避免盖住登录按钮。返回是否处理过。"""
+    popup = find_node(nodes, text="停机", contains=True) or find_node(
+        nodes, text="人脸识别登录", contains=True
+    )
+    if not popup:
+        return False
+    cancel = find_node(nodes, text="取消", contains=True) or find_node(
+        nodes, rid="cancel", contains=True
+    )
+    if cancel and cancel["clickable"]:
+        tap_node(cancel)
+        print(f"[auto] login popup (停机/人脸提示) dismissed via 取消 ({tag})")
+        time.sleep(2)
+        return True
+    return False
+
+
 def find_node(nodes, *, text=None, desc=None, rid=None, contains=False):
     for node in nodes:
         values = {
@@ -944,11 +986,11 @@ def main():
                             adb("shell", "input", "keyevent", "4")
                             time.sleep(1.5)
                             nodes = dump_ui(out / "login-code-keyboarddown.xml")
-                            login_btn = (
-                                find_node(nodes, rid="one_key_login_btn", contains=True)
-                                or find_node(nodes, text="登录", contains=True)
-                                or find_node(nodes, desc="登录", contains=True)
-                            )
+                            # #142：填码后可能弹出"停机等异常状态…人脸识别登录"提示，
+                            # 先取消，再找登录按钮（长文本弹窗节点绝不能当按钮点）
+                            if dismiss_login_popup(nodes, out, "after-code"):
+                                nodes = dump_ui(out / "login-code-popup-dismissed.xml")
+                            login_btn = find_login_button(nodes)
                             if login_btn:
                                 tap_node(login_btn)
                                 print(f"[auto] login button tapped: rid={login_btn['rid']!r} text={login_btn['text']!r} desc={login_btn['desc']!r} bounds={login_btn['bounds']}")
@@ -969,11 +1011,9 @@ def main():
                                 tap_node(cancel)
                                 time.sleep(12)
                                 retry_nodes = dump_ui(out / f"login-risk-retry-{risk_try}.xml")
-                                again = (
-                                    find_node(retry_nodes, rid="one_key_login_btn", contains=True)
-                                    or find_node(retry_nodes, text="登录", contains=True)
-                                    or find_node(retry_nodes, desc="登录", contains=True)
-                                )
+                                if dismiss_login_popup(retry_nodes, out, f"risk-{risk_try}"):
+                                    retry_nodes = dump_ui(out / f"login-risk-popup-dismissed-{risk_try}.xml")
+                                again = find_login_button(retry_nodes)
                                 if again and again["enabled"]:
                                     tap_node(again)
                                     time.sleep(8)
