@@ -1443,17 +1443,36 @@ def main():
             # 关掉弹窗后输入框里的文字可能被清掉，重新输入一次再试发送
             nodes = dump_ui(out / f"send-recheck-{satt}.xml")
             if not (find_node(nodes, text=args.text, contains=True) or find_node(nodes, text="发送", contains=True)):
-                if find_node(nodes, rid="full_screen_keypans_input", contains=True) or find_node(nodes, text="请输入", contains=True):
+                if find_node(nodes, rid="full_screen_keypans_input", contains=True) or find_node(nodes, rid="cmcc_digital_keypans_input", contains=True) or find_node(nodes, text="请输入", contains=True):
                     adb("shell", "input", "text", args.text.replace(" ", "%s"))
                     time.sleep(1)
         nodes = dump_ui(out / f"send-{satt}.xml")
-        send = find_node(nodes, desc="发送", contains=True) or find_node(nodes, text="发送", contains=True)
+        # run #145 实锤：12.1.2 键盘面板无"发送"文本，发送钮是无文本 ImageView
+        # rid=cmcc_digital_keypans_keyAsrOrSend_img（有输入文字时=发送，空时=语音切换）。
+        # 只有输入框带文字时才可当发送钮点，否则会误切回语音模式。
+        has_text = bool(find_node(nodes, text=args.text, contains=True))
+        send = find_node(nodes, desc="发送", contains=True) or find_node(
+            nodes, text="发送", contains=True
+        )
+        if send is None and has_text:
+            send = find_node(nodes, rid="cmcc_digital_keypans_keyAsrOrSend_img", contains=True)
         if send and send["clickable"]:
             tap_node(send)
-            print(f"[auto] send tapped: bounds={send['bounds']}")
-            sent = True
-            break
-        input_node = find_node(nodes, rid="full_screen_keypans_input", contains=True)
+            print(f"[auto] send tapped: rid={send.get('rid','')} bounds={send['bounds']}")
+            time.sleep(2)
+            check = dump_ui(out / f"send-verify-{satt}.xml")
+            if not find_node(check, text=args.text, contains=True):
+                print(f"[auto] message appears sent (input cleared) try {satt + 1}/4")
+                sent = True
+                break
+            print(f"[auto] input still has text after send tap (try {satt + 1}/4)")
+            continue
+        # run #145：12.1.2 输入框 rid 是 cmcc_digital_keypans_input，
+        # full_screen_keypans_input 是另一套（全屏键盘）UI 的 rid
+        input_node = find_node(nodes, rid="full_screen_keypans_input", contains=True) or find_node(
+            nodes, rid="cmcc_digital_keypans_input", contains=True
+        )
+        if input_node:
         if input_node:
             x1, y1, x2, y2 = input_node["bounds"]
             adb("shell", "input", "tap", str(min(1070, x2 + 120)), str((y1 + y2) // 2))
@@ -1465,7 +1484,8 @@ def main():
                 sent = True
                 break
         else:
-            adb("shell", "input", "keyevent", "66")
+            # 输入框不存在也不盲发 Enter（#145：键盘面板上 Enter 不发送）
+            print(f"[auto] no send button and no input node (try {satt + 1}/4)")
         time.sleep(2)
     print(f"[auto] send loop done; sent={sent}")
 
