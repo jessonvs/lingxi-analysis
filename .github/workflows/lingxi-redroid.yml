@@ -846,6 +846,31 @@ jobs:
                           auth = {"authToken": tok, "sessionId": body.get("sessionId", ""),
                                   "sdkAppkey": "zgydAppSDK", "capturedAt": x.get("url", "")}
                           break
+              # #148 fallback：UI 没发消息时也能拿到 token —— vaildAuthCode 响应的
+              # bean.authCode 与 chat 的 authToken 同值；getWhiteUser 请求体亦然。
+              if auth is None:
+                  for x in d:
+                      if "vaildAuthCode" in x.get("url", ""):
+                          try:
+                              bean = (json.loads(x.get("response_content") or "{}").get("bean") or {})
+                              tok = bean.get("authCode")
+                              if tok:
+                                  auth = {"authToken": tok, "sessionId": "", "sdkAppkey": "zgydAppSDK",
+                                          "capturedAt": "vaildAuthCode"}
+                                  break
+                          except Exception:
+                              pass
+              if auth is None:
+                  for x in d:
+                      if "getWhiteUser" in x.get("url", "") and x.get("method") == "POST":
+                          try:
+                              tok = (json.loads(x.get("request_content") or "{}").get("authCode"))
+                              if tok:
+                                  auth = {"authToken": tok, "sessionId": "", "sdkAppkey": "zgydAppSDK",
+                                          "capturedAt": "getWhiteUser"}
+                                  break
+                          except Exception:
+                              pass
               with open("/tmp/diag/lingxi-auth.json", "w") as f:
                   json.dump(auth or {"authToken": None, "note": "no chat flow captured"}, f, indent=1)
               print("lingxi-auth:", "captured" if auth else "NOT captured")
